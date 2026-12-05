@@ -357,33 +357,99 @@ c12_cases = [
     ("Bypass off -> on", dict(), "bypass", 1),
     ("Bypass on -> off", dict(bypass=1), "bypass", 0),
 ]
-# (recorded, not judged: the limiter set to start limiting at the switch catches the 100 Hz wave within about 2 ms,
-#  the attack it has for any loud sound; that is not a click of the switch)
-c12_info = [("Limit In off -> on while 4 dB over LEVEL -18 (GAIN +6)", dict(level=0, gain=3), "limIn", 1),
-            ("Level -7 -> -18 while the signal is 4 dB over it (GAIN +6)", dict(limIn=1, level=22, gain=3), "level", 0)]
-c12 = []
-for name, extra_kw, key, to in c12_cases + c12_info:
-    kw = dict(base12)
-    kw.update(extra_kw)
-    a = render("c12_ref", c12_sig, FS, par(**kw))
-    b = render("c12_sw", c12_sig, FS, par(**kw), change(2.0, key, to))
-    c12.append((name, a, b))
+c12 = []   # (name, unswitched render, switched render, switch time (s), limit (dBFS))
 
-# C12 COMPRESS IN switched with GAIN set to make up the reduction (or more): the level has to go from the one
-# setting's steady level to the other's without passing either (the make-up and the reduction move together).
-# 1 kHz -10 dBFS, switched at 1.5 s; the stereo cases have R at -30 dBFS (under the threshold).
+
+def c12_case(name, sig, kw, switches, t_sw=2.0, limit=-70.0):
+    extra = []
+    for key, to in switches:
+        extra += change(t_sw, key, to)
+    c12.append((name, render("c12_ref", sig, FS, par(**kw)), render("c12_sw", sig, FS, par(**kw), extra), t_sw, limit))
+
+
+for name, extra_kw, key, to in c12_cases:
+    c12_case(name, c12_sig, dict(base12, **extra_kw), [(key, to)])
+# The limiter set to start limiting at the switch catches the 100 Hz wave with its own attack (about 2 ms), as it
+# catches any sound that gets loud: -70.1 dBFS here when the switch comes before a peak, -66.2 dBFS when it comes on
+# one. An engage without that attack (the reduction stepping in at the switch) makes -48 dBFS or more (-30 dBFS on a
+# peak). So these are judged at -60 dBFS, switched on a zero crossing and a quarter cycle later.
+for t_sw in (2.0, 2.0025):
+    c12_case(f"Limit In off -> on while 4 dB over LEVEL -18 (GAIN +6), at {t_sw:g} s", c12_sig,
+             dict(base12, level=0, gain=3), [("limIn", 1)], t_sw, -60.0)
+    c12_case(f"Level -7 -> -18 while the signal is 4 dB over it (GAIN +6), at {t_sw:g} s", c12_sig,
+             dict(base12, limIn=1, level=22, gain=3), [("level", 0)], t_sw, -60.0)
+# COMPRESS IN with more GAIN than the reduction: what the make-up has over the reduction moves like a GAIN change.
+# 1 kHz -20 dBFS under the threshold (no reduction), and 1 kHz -10 dBFS with about 10 dB of reduction; GAIN +20.
+c12_quiet = np.stack([sine(FS, 1000, 3.0, -20.0)] * 2, 1)
+c12_loud = sine(FS, 1000, 3.0, -10.0)
+for frm in (1, 0):
+    way = "on -> off" if frm else "off -> on"
+    c12_case(f"Comp In {way}, GAIN +20 with no reduction (1 kHz -20 dBFS)", c12_quiet, dict(gain=10, compIn=frm),
+             [("compIn", 1 - frm)])
+    c12_case(f"Comp In {way}, GAIN +20 over about 10 dB of reduction (1 kHz -10 dBFS, T -26, 4:1)", c12_loud,
+             dict(thresh=8, ratio=3, gain=10, compIn=frm), [("compIn", 1 - frm)])
+
+# C12 COMPRESS IN switched with GAIN: the level has to go from the one setting's steady level to the other's
+# without passing either by more than 0.5 dB (the make-up moves with the compressor's share of the reduction, and
+# what it has over that share like a GAIN change). Switched at 1.5 s; the stereo cases have R at -30 dBFS (under
+# the threshold).
 ci_mono = sine(FS, 1000, 3.0, -10.0)
 ci_stereo = np.stack([sine(FS, 1000, 3.0, -10.0), sine(FS, 1000, 3.0, -30.0)], 1)
+ci_quiet = np.stack([sine(FS, 1000, 3.0, -20.0)] * 2, 1)
+ci_low = np.stack([sine(FS, 100, 3.0, -20.0)] * 2, 1)
 c12_ci = []
+
+
+def ci_case(name, sig, kw, switches):
+    extra = []
+    for key, to in switches:
+        extra += change(1.5, key, to)
+    c12_ci.append((name, render("c12_ci", sig, FS, par(**kw), extra)))
+
+
 for name, sig, kw in (("T -42, 4:1, GAIN +20", ci_mono, dict(thresh=0, ratio=3, gain=10)),
                       ("T -26, 4:1, GAIN +10", ci_mono, dict(thresh=8, ratio=3, gain=5)),
                       ("T -30, 2:1, GAIN +8", ci_mono, dict(thresh=6, ratio=1, gain=4)),
                       ("T -26, 4:1, GAIN +10, FAST, 100 ms, SAT off", ci_mono, dict(thresh=8, ratio=3, gain=5, cattack=FAST, crec=0, sat=0)),
                       ("stereo, LINK on, T -26, 4:1, GAIN +10", ci_stereo, dict(thresh=8, ratio=3, gain=5)),
-                      ("stereo, LINK off, T -26, 4:1, GAIN +10", ci_stereo, dict(thresh=8, ratio=3, gain=5, link=0))):
+                      ("stereo, LINK off, T -26, 4:1, GAIN +10", ci_stereo, dict(thresh=8, ratio=3, gain=5, link=0)),
+                      ("T -26, 4:1, GAIN +10, FAST, A2", ci_mono, dict(thresh=8, ratio=3, gain=5, cattack=FAST, crec=A2)),
+                      ("T -42, 1.5:1, GAIN +10", ci_mono, dict(thresh=0, ratio=0, gain=5)),
+                      ("T -26, 4:1, GAIN +20 (more than the reduction)", ci_mono, dict(thresh=8, ratio=3, gain=10)),
+                      ("GAIN +20 with no reduction, 1 kHz -20 dBFS", ci_quiet, dict(gain=10)),
+                      ("GAIN +20 with no reduction, 100 Hz -20 dBFS", ci_low, dict(gain=10)),
+                      ("T -26, 4:1, GAIN +10, LIMIT IN at LEVEL -7 (not reached)", ci_mono, dict(thresh=8, ratio=3, gain=5, limIn=1))):
     for frm in (1, 0):
-        c12_ci.append((f"{name}, COMPRESS IN {'on -> off' if frm else 'off -> on'}",
-                       render("c12_ci", sig, FS, par(compIn=frm, **kw), change(1.5, "compIn", 1 - frm))))
+        ci_case(f"{name}, COMPRESS IN {'on -> off' if frm else 'off -> on'}", sig, dict(kw, compIn=frm), [("compIn", 1 - frm)])
+# ... switched together with LIMIT IN (an A / B switch can): the limiter's reduction goes as well, or comes in
+ci_case("T -26, 4:1, GAIN +20, the limiter holding at LEVEL -18: COMPRESS IN and LIMIT IN on -> off together", ci_mono,
+        dict(thresh=8, ratio=3, gain=10, limIn=1, level=0), [("compIn", 0), ("limIn", 0)])
+ci_case("T -26, 4:1, GAIN +10, LEVEL -18: COMPRESS IN on -> off and LIMIT IN off -> on together", ci_mono,
+        dict(thresh=8, ratio=3, gain=5, level=0), [("compIn", 0), ("limIn", 1)])
+
+# C12 COMPRESS IN on -> off on low notes, GAIN +20, no reduction. On a low note a 20 ms change of level shows past
+# the new level for a moment in this measure (the high-passes after the make-up leave the wave lopsided for a few
+# cycles, and an envelope reads a fast change of a low note loosely); it must show no more than GAIN turned from +20
+# to 0 does (within 0.2 dB).
+c12_low = []
+for f, lv in ((50, -22.0), (30, -10.0)):
+    sig = sine(FS, f, 3.0, lv)
+    c12_low.append((f"{f} Hz {lv:g} dBFS", render("c12_low_out", sig, FS, par(gain=10), change(1.5, "compIn", 0)),
+                    render("c12_low_gain", sig, FS, par(gain=10), change(1.5, "gain", 0))))
+
+# C12 COMPRESS IN while the limiter holds the level down: the limiter has to follow the make-up as it follows a turn
+# of GAIN (switched in, it catches the added make-up with its attack; switched out, it holds back sound that is no
+# longer there until it recovers). The level must go no higher (switched in) or lower (switched out) than when GAIN
+# is turned by the same make-up, within 0.2 dB, and drop by no more than the make-up.
+c12_lim = []
+for name, sig, kw, g in (("T -26, 4:1, LEVEL -18, GAIN +10, 1 kHz -10 dBFS", sine(FS, 1000, 3.0, -10.0), dict(thresh=8, ratio=3, limIn=1, level=0), 5),
+                         ("T -26, 4:1, LEVEL -18, GAIN +20, 1 kHz -10 dBFS", sine(FS, 1000, 3.0, -10.0), dict(thresh=8, ratio=3, limIn=1, level=0), 10),
+                         ("defaults, LEVEL -7, GAIN +6, 1 kHz -6 dBFS", sine(FS, 1000, 3.0, -6.0), dict(limIn=1), 3)):
+    c12_lim.append((name, g,
+                    render("c12_lim_in", sig, FS, par(compIn=0, gain=g, **kw), change(1.5, "compIn", 1)),
+                    render("c12_lim_gain_up", sig, FS, par(gain=0, **kw), change(1.5, "gain", g)),
+                    render("c12_lim_out", sig, FS, par(gain=g, **kw), change(1.5, "compIn", 0)),
+                    render("c12_lim_gain_down", sig, FS, par(gain=g, **kw), change(1.5, "gain", 0))))
 
 # C13 robustness
 c13_silence = render("c13_silence", np.zeros((2 * FS, 2)), FS, par())
@@ -626,16 +692,13 @@ check("C11 the limiter hears the make-up: GAIN +4 adds 4 +- 0.3 dB of limiting",
       f"{lgr[0]:.2f} -> {lgr[2]:.2f} dB")
 
 hp12 = butter(8, 12000, "highpass", fs=FS, output="sos")
-for name, a, b in c12:
+for name, a, b, t_sw, limit in c12:
     d = out(b) - out(a)
     lat = int(result(b).get("latency", 0))
-    i0 = 2 * FS + lat
+    i0 = int(round(t_sw * FS)) + lat
     hf = sosfilt(hp12, d, axis=0)
     peak = db(np.max(np.abs(hf[i0 - FS // 20:i0 + FS // 20])))
-    if any(name == c[0] for c in c12_info):
-        print(f"  (C12 {name}: difference above 12 kHz {peak:.1f} dBFS, recorded)", flush=True)
-    else:
-        check(f"C12 switching {name}: no click (difference above 12 kHz < -70 dBFS)", peak < -70.0, f"{peak:.1f} dBFS")
+    check(f"C12 switching {name}: no click (difference above 12 kHz < {limit:g} dBFS)", peak < limit, f"{peak:.1f} dBFS")
     if "Limit" in name or "Level" in name:
         moved = float(np.max(np.abs(d[i0:])))
         check(f"C12 ... {name}: the limiter is at work (the switch changes the output)", moved > 1e-3, f"largest change {moved:.2e}")
@@ -654,6 +717,38 @@ for name, k in c12_ci:
         side = "" if y.shape[1] == 1 else (" L" if ch == 0 else " R")
         check(f"C12 {name}{side}: the level goes from {before:.2f} to {after:.2f} dBFS without passing either by more than 0.5 dB",
               over <= 0.5 and under <= 0.5, f"above {over:+.2f} dB, below {under:+.2f} dB")
+
+
+def past_new_level(k):
+    """How far (dB) the level goes under the new level within 0.1 s of a switch at 1.5 s (the level falling)."""
+    e = envelope_db(out(k)[:, 0])
+    s0 = int(1.5 * FS) + int(result(k).get("latency", 0))
+    return float(np.median(e[s0 + FS // 4:s0 + FS // 2])) - float(np.min(e[s0 - 100:s0 + FS // 10]))
+
+
+for name, k_out, k_gain in c12_low:
+    p_out, p_gain = past_new_level(k_out), past_new_level(k_gain)
+    check(f"C12 {name}, GAIN +20, no reduction: COMPRESS IN on -> off goes no further under the new level than GAIN +20 -> 0 "
+          f"(within 0.2 dB)", p_out <= p_gain + 0.2, f"{p_out:.2f} against {p_gain:.2f} dB")
+
+
+def lim_path(k):
+    """The level before a switch at 1.5 s, and the highest and the lowest it reaches in the second after it."""
+    e = envelope_db(out(k)[:, 0])
+    s0 = int(1.5 * FS) + int(result(k).get("latency", 0))
+    return float(np.median(e[s0 - FS // 4:s0 - FS // 20])), float(np.max(e[s0 - 100:s0 + FS])), float(np.min(e[s0 - 100:s0 + FS]))
+
+
+for name, g, k_in, k_up, k_out, k_down in c12_lim:
+    _, hi_in, _ = lim_path(k_in)
+    _, hi_up, _ = lim_path(k_up)
+    before, _, lo_out = lim_path(k_out)
+    _, _, lo_down = lim_path(k_down)
+    check(f"C12 {name}, the limiter holding: COMPRESS IN off -> on goes no higher than GAIN 0 -> +{2 * g} (within 0.2 dB)",
+          hi_in <= hi_up + 0.2, f"highest {hi_in:.2f} against {hi_up:.2f} dBFS")
+    check(f"C12 {name}, the limiter holding: COMPRESS IN on -> off goes no lower than GAIN +{2 * g} -> 0 (within 0.2 dB), "
+          f"and drops by no more than the make-up", lo_out >= lo_down - 0.2 and lo_out >= before - 2 * g - 0.2,
+          f"lowest {lo_out:.2f} against {lo_down:.2f} dBFS, from {before:.2f} dBFS")
 
 ys = out(c13_silence)
 check("C13 a new instance given silence gives silence (exactly 0)", float(np.max(np.abs(ys))) == 0.0, f"peak {np.max(np.abs(ys)):.3e}")
@@ -688,9 +783,9 @@ check("C14 C6 at 44.1 / 48 / 96 / 192 kHz: attack times the same within 0.2 ms",
 for fs in RATES14_LOW:
     k = c14_low[fs]
     nf = int(result(k).get("nonfinite", -1))
-    g = max(level(out(k)[:, ch], fs, 440) for ch in (0, 1)) + 20.0
-    check(f"C14 {fs / 1000:g} kHz: every sample finite, a 440 Hz -20 dBFS sine comes out at its level (+- 0.05 dB)",
-          nf == 0 and abs(g) <= 0.05, f"non-finite {nf}, level {g:+.3f} dB")
+    gs = [level(out(k)[:, ch], fs, 440) + 20.0 for ch in (0, 1)]
+    check(f"C14 {fs / 1000:g} kHz: every sample finite, a 440 Hz -20 dBFS sine comes out at its level in both channels (+- 0.05 dB)",
+          nf == 0 and all(abs(g) <= 0.05 for g in gs), f"non-finite {nf}, level L {gs[0]:+.3f} / R {gs[1]:+.3f} dB")
     kb = c14_low_byp[fs]
     y, x = out(kb), inp(kb)
     lat = int(result(kb).get("latency", 0))

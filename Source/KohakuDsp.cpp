@@ -328,6 +328,7 @@ void Engine::set (const EngineSettings& s) noexcept
     if (st.compIn != makeUpIn)
     {
         makeUpIn = st.compIn;
+        makeUpLimIn = st.limIn;     // (what the limiter holds counts as staying only while LIMIT is in)
         for (int c = 0; c < kMaxChannels; ++c)
         {
             auto& m = makeUp[c];
@@ -335,13 +336,20 @@ void Engine::set (const EngineSettings& s) noexcept
             if (makeUpIn)
             {
                 m.startDb = gainToDb (m.gain);
-                m.startGr = compGr[c];
+                m.startShare = compShareOf (c);
                 m.ramp.setCurrentAndTarget (m.gain);
                 m.ramp.setTarget (target);
             }
             else
             {
-                m.outDb = gainToDb (m.gain);
+                // as much of the make-up as the reduction that goes away with the compressor goes with it; whatever
+                // is over that ramps out like a GAIN change
+                const double nowDb = std::max (0.0, gainToDb (m.gain)), share = compShareOf (c);
+                const double matched = std::min (nowDb, share);
+                m.outShare = m.lastShare = share;
+                m.outRatio = share > 0.0 ? matched / share : 0.0;
+                m.ramp.setCurrentAndTarget (dbToGain (nowDb - matched));
+                m.ramp.setTarget (1.0);
             }
         }
     }
@@ -357,11 +365,12 @@ void Engine::reset (const EngineSettings& s) noexcept
     set (s);
     for (auto* r : { &drive, &sat, &output, &mix, &linkRamp })
         r->setCurrentAndTarget (r->getTarget());
+    makeUpLimIn = st.limIn;
     for (auto& m : makeUp)
     {
         m.gain = dbToGain (makeUpTargetDb);
         m.ramp.setCurrentAndTarget (m.gain);
-        m.outDb = 0.0;
+        m.outShare = m.outRatio = m.lastShare = 0.0;
         m.comingIn = false;
     }
     for (int c = 0; c < kMaxChannels; ++c)
@@ -386,7 +395,7 @@ void Engine::resetChannel (int c) noexcept
     classA[c].reset();
     hfPole[c].reset();
     cPrev[c] = lPrev[c] = 0.0;
-    compGr[c] = 0.0;
+    lastCv[c] = lastLimCv[c] = 0.0;
     std::fill (delayLine[c].begin(), delayLine[c].end(), 0.0);
     eA[c] = eB[c] = eI[c] = eY[c] = 0.0;
 }
@@ -416,36 +425,50 @@ void Engine::stepSection (Section& q, double D, double ka, bool autoRec, double 
     if (q.v2 < 1.0e-9) q.v2 = 0.0;
 }
 
+// The compressor's share of the reduction the bridge applies (dB, last sample): what the reduction loses when the
+// compressor section lets go. What the limiter holds stays, while LIMIT is in.
+double Engine::compShareOf (int c) const noexcept
+{
+    return std::max (0.0, lastCv[c] - (makeUpLimIn ? lastLimCv[c] : 0.0));
+}
+
 // The make-up for this sample. COMPRESS IN changes the gain reduction and the make-up at once; moved on separate
 // clocks (the reduction's 5 ms discharge against a 20 ms ramp) the level would swell over both settings' levels
-// on the way out and dip under them on the way in. So while it switches, the make-up moves with the reduction:
-// switched out, it lets go at the same rate the compressor section discharges (5 ms, in dB); switched in, it makes
-// up the reduction as fast as that builds up (up to GAIN at most), and the ramp takes it the rest of the way.
-double Engine::nextMakeUp (int c, double compGrNow) noexcept
+// on the way out and dip under them on the way in. So while it switches, the make-up moves with the compressor's
+// share of the reduction: switched out, as much of it as that share goes down with the share (and at the section's
+// 5 ms rate should the share stop falling), and whatever is over the share ramps out over 20 ms like a GAIN change;
+// switched in, it makes up the share as fast as that builds up (up to GAIN at most), and the ramp takes it the rest
+// of the way.
+double Engine::nextMakeUp (int c, double cvNow, double limCvNow) noexcept
 {
     auto& m = makeUp[c];
-    compGr[c] = compGrNow;
+    lastCv[c] = cvNow;
+    lastLimCv[c] = limCvNow;
     if (makeUpIn)
     {
         double g = m.ramp.next();
         if (m.comingIn)
         {
-            g = std::max (g, dbToGain (std::min (m.startDb + (compGrNow - m.startGr), makeUpTargetDb)));
+            g = std::max (g, dbToGain (std::min (m.startDb + (compShareOf (c) - m.startShare), makeUpTargetDb)));
             if (! m.ramp.isMoving())
                 m.comingIn = false;
         }
         m.gain = g;
     }
-    else if (m.outDb != 0.0)
-    {
-        m.outDb -= offK1 * m.outDb;
-        if (std::abs (m.outDb) < 1.0e-9)
-            m.outDb = 0.0;
-        m.gain = dbToGain (m.outDb);
-    }
     else
     {
-        m.gain = 1.0;
+        if (m.outShare > 0.0)
+        {
+            const double share = compShareOf (c);
+            if (share < m.lastShare)
+                m.outShare = std::min (m.outShare, share);                      // down with the share
+            else
+                m.outShare = std::min (share, m.outShare * (1.0 - offK1));      // the share stays: go at 5 ms anyway
+            m.lastShare = share;
+            if (m.outShare < 1.0e-9)
+                m.outShare = 0.0;
+        }
+        m.gain = dbToGain (m.outRatio * m.outShare) * m.ramp.next();   // (1 exactly once both are done)
     }
     return m.gain;
 }
@@ -532,16 +555,17 @@ void Engine::processInternal (double* const* ch, int nI) noexcept
             compGrDb = std::max (compGrDb, comp[c].v1);
             limGrDb = std::max (limGrDb, lim[c].v1);
         }
-        // (the compressor's own part, linked the same way: the make-up follows it while COMPRESS IN switches)
-        double cg[kMaxChannels] = { comp[0].v1, comp[1].v1 };
+        // (the limiter's own part, linked the same way: what the reduction would be without the compressor section;
+        //  the make-up follows the rest while COMPRESS IN switches)
+        double cl[kMaxChannels] = { lim[0].v1, lim[1].v1 };
         if (nCh == 2)
         {
             const double linked = std::max (cv[0], cv[1]);
             cv[0] += lk * (linked - cv[0]);
             cv[1] += lk * (linked - cv[1]);
-            const double linkedComp = std::max (cg[0], cg[1]);
-            cg[0] += lk * (linkedComp - cg[0]);
-            cg[1] += lk * (linkedComp - cg[1]);
+            const double linkedLim = std::max (cl[0], cl[1]);
+            cl[0] += lk * (linkedLim - cl[0]);
+            cl[1] += lk * (linkedLim - cl[1]);
         }
 
         for (int c = 0; c < nCh; ++c)
@@ -552,7 +576,7 @@ void Engine::processInternal (double* const* ch, int nI) noexcept
             const double s = ch[c][i];
             const double yb = bridge[c].process (s, G, cvp, wn);
             cPrev[c] = yb;
-            const double gm = nextMakeUp (c, std::clamp (cg[c], 0.0, kMaxGrDb));
+            const double gm = nextMakeUp (c, cvp, std::clamp (cl[c], 0.0, kMaxGrDb));
             const double ym = yb * gm;
             lPrev[c] = ym;                                       // the limiter hears the make-up output, before Mix
             const double yx = mx * ym + (1.0 - mx) * s;

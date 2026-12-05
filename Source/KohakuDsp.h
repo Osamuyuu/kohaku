@@ -277,7 +277,8 @@ public:
 private:
     void stepSection (Section&, double D, double ka, bool autoRec, double k1, double k2, double ks) noexcept;
     void updateCoefficients() noexcept;
-    double nextMakeUp (int c, double compGrNow) noexcept;
+    double nextMakeUp (int c, double cvNow, double limCvNow) noexcept;
+    double compShareOf (int c) const noexcept;
 
     double fs = 48000.0, fsI = 192000.0;
     int factor = 4, nCh = 2, maxBlock = 512;
@@ -299,20 +300,25 @@ private:
     double cPrev[kMaxChannels] {}, lPrev[kMaxChannels] {};
     Ramp mix, linkRamp;
 
-    /** The make-up gain of one channel. It follows GAIN with a 20 ms ramp; while COMPRESS IN switches it moves with
-        the compressor's gain reduction instead (see nextMakeUp). */
+    /** The make-up gain of one channel. It follows GAIN with a 20 ms ramp; while COMPRESS IN switches, the part of it
+        that matches the compressor's share of the gain reduction moves with that share instead (see nextMakeUp). */
     struct MakeUp
     {
-        Ramp ramp;                             // towards GAIN (or 1 with COMPRESS out), linear in gain
+        Ramp ramp;                             // linear in gain. COMPRESS in: towards GAIN. Switched out: from what the
+                                               // make-up was over the compressor's share then, down to 1
         double gain = 1.0;                     // applied
-        double outDb = 0.0;                    // COMPRESS IN switched out: what is left of the make-up (dB)
-        double startDb = 0.0, startGr = 0.0;   // COMPRESS IN switched in: the make-up and the reduction (dB) then
+        double outShare = 0.0;                 // switched out: the share still going (dB)
+        double outRatio = 0.0;                 // ... and the make-up that goes with it, per dB of it
+        double lastShare = 0.0;                // ... the compressor's share at the last sample
+        double startDb = 0.0, startShare = 0.0;   // switched in: the make-up and the compressor's share (dB) then
         bool comingIn = false;
     };
     MakeUp makeUp[kMaxChannels];
     bool makeUpIn = true;                      // COMPRESS IN as the make-up last saw it
+    bool makeUpLimIn = false;                  // LIMIT IN when COMPRESS IN last switched
     double makeUpTargetDb = 0.0;
-    double compGr[kMaxChannels] {};            // the compressor section's reduction as applied (linked), dB, last sample
+    // the reduction the bridge applies and the limiter's own part of it (linked, dB), last sample
+    double lastCv[kMaxChannels] {}, lastLimCv[kMaxChannels] {};
     std::vector<double> delayLine[kMaxChannels];
     int delayLen = 0, delayPos = 0;
 

@@ -107,8 +107,16 @@ where the pole's delay is shorter than the high-passes' lead, it is up to 0.011 
   sound passes before it acts, so the output can go over LEVEL, and over 0 dBFS. To use it as an output ceiling,
   keep MIX at 100 % (MIX blends in signal the limiter has not seen).
 - **GAIN works only while COMPRESS is in**, as on the hardware of this kind; with COMPRESS out its knob is shown dim.
-  Switching COMPRESS in or out moves the make-up together with the gain reduction, so the level moves from the one
-  setting's to the other's without a swell or a dip (within 0.2 dB of the two on the way, measured).
+- **Switching COMPRESS in or out with GAIN up** moves the make-up with the compressor's part of the gain reduction,
+  and any make-up beyond that part over 20 ms as a turn of GAIN would, so the level goes from the one setting's to
+  the other's without a swell or a dip (in the 26 switches the tests measure, at most 0.3 dB past either level). On
+  very low notes a 20 ms change of level, from this as from a turn of GAIN, leaves the wave lopsided for a few cycles
+  (the high-passes after it): with GAIN +20 at 20 to 50 Hz, half-cycle peaks up to about 2 dB off the new level,
+  measured. While LIMIT is holding the level down, the limiter has to follow the make-up as it follows a turn of
+  GAIN, and the level moves no more than with that turn (measured): switched in, it rises for a moment until the
+  limiter has caught the added make-up (by up to 2.5 dB in the settings measured, with GAIN +20 on a 100 Hz tone);
+  switched out, it drops by up to the make-up taken away and comes back as the limiter recovers (its RECOVERY
+  time).
 - **The bridge's distortion grows with the gain reduction and with the level.** Measured with the defaults
   (THRESHOLD −18 dBFS, 2:1): 1 kHz at −18 dBFS (no reduction) 0.004 % THD; at −6 dBFS (about 4.5 dB of reduction)
   1.0 %; at 0 dBFS (about 7 dB) 3.0 %, mostly 3rd harmonic. SAT off takes the harmonics out and leaves the
