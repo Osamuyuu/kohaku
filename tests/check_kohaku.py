@@ -1,0 +1,865 @@
+"""Measurements of the built Kohaku plug-in, hosted by KohakuHost (synthetic signals only).
+
+usage: python tests/check_kohaku.py <KohakuHost executable> <Kohaku.vst3 | Kohaku.component> <work dir>
+exit code 0 = every check passes
+
+Every signal is rendered through the real plug-in in KohakuHost batches, then measured here:
+  C  the compressor and the limiter: static curve, knee, ratios, limiter, attack and recovery times, automatic
+     recovery, stereo link, make-up gain, switching without clicks, robustness, sample rates
+  S  the saturation: frequency response, class A and transformer harmonics against level, frequency and Drive,
+     aliasing, sample rates, SAT and Drive switching, infrasonic content, denormals, intermodulation
+  K  the plug-in as a whole: latency, bypass, Mix, state, 64-bit, mono, tail, parameter texts, editor, speed
+Levels are sine peaks in dBFS (a full-scale sine = +22 dBu). The tests and their limits are those of the design.
+"""
+import math
+import os
+import subprocess
+import sys
+
+import numpy as np
+import soundfile as sf
+from scipy.signal import butter, hilbert, sosfilt, sosfiltfilt
+
+HOST, PLUGIN, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
+os.makedirs(WORK, exist_ok=True)
+
+# An Audio Unit differs from the VST3 in ways that are the format's, not the plug-in's: JUCE's Audio Unit hosting
+# has no 64-bit processing (those renders use 32-bit there, the VST3 run covers 64-bit) and an Audio Unit lists its
+# parameters in another order (they are set by name here).
+IS_AU = PLUGIN.rstrip("/\\").lower().endswith(".component")
+fails = 0
+
+
+def check(what, ok, detail=""):
+    global fails
+    fails += 0 if ok else 1
+    print(f"[{'OK  ' if ok else 'FAIL'}] {what}" + (f"  ({detail})" if detail else ""), flush=True)
+
+
+def db(v):
+    return 20.0 * math.log10(max(float(v), 1e-300))
+
+
+# ------------------------------------------------------------------ parameters (normalised: the same in every format)
+THRESH = [-42.0 + 2.0 * i for i in range(16)]
+RATIOS = [1.5, 2.0, 3.0, 4.0, 6.0]
+LEVELS = [-18.0 + 0.5 * i for i in range(23)]
+COMP_REC_MS = [100.0, 400.0, 800.0, 1500.0]
+LIM_REC_MS = [50.0, 100.0, 200.0, 800.0]
+A1, A2 = 4, 5
+FAST, SLOW = 0, 1
+
+NAMES = dict(compIn="Comp In", thresh="Comp Threshold", ratio="Comp Ratio", cattack="Comp Attack", crec="Comp Recovery",
+             gain="Comp Gain", limIn="Limit In", level="Limit Level", lattack="Limit Attack", lrec="Limit Recovery",
+             link="Link", drive="Drive", sat="Saturation", mix="Mix", output="Output", bypass="Bypass")
+STEPS = dict(thresh=16, ratio=5, cattack=2, crec=6, gain=11, level=23, lattack=2, lrec=6)
+DEFAULTS = dict(compIn=1, thresh=12, ratio=1, cattack=SLOW, crec=A1, gain=0, limIn=0, level=22, lattack=FAST, lrec=A1,
+                link=1, drive=0.0, sat=1, mix=100.0, output=0.0, bypass=0)
+
+
+def norm(key, v):
+    if key in STEPS:
+        return v / (STEPS[key] - 1)
+    if key == "drive":
+        return (v + 12.0) / 30.0
+    if key == "mix":
+        return v / 100.0
+    if key == "output":
+        return (v + 12.0) / 24.0
+    return 1.0 if v else 0.0
+
+
+def par(**kw):
+    """Every parameter, as normalised values: the defaults of the design unless given."""
+    v = dict(DEFAULTS)
+    for k, x in kw.items():
+        assert k in v, k
+        v[k] = x
+    return [f"{NAMES[k]}=@{norm(k, x):.9f}" for k, x in v.items()]
+
+
+def comp_only(**kw):
+    """The compressor alone, the saturation off (bridge linear): the C tests."""
+    base = dict(sat=0, limIn=0, cattack=FAST)
+    base.update(kw)
+    return par(**base)
+
+
+def sat_only(**kw):
+    """The saturation alone (compressor and limiter off): the S tests."""
+    base = dict(compIn=0, limIn=0)
+    base.update(kw)
+    return par(**base)
+
+
+def change(t, key, v):
+    return ["--change", f"{t}", f"{NAMES[key]}=@{norm(key, v):.9f}"]
+
+
+# ------------------------------------------------------------------ the batch
+jobs, results, texts, secms = [], {}, {}, {}
+
+
+def render(tag, x, fs, p, extra=()):
+    tag = f"{len(jobs):04d}_{tag}"
+    x = np.asarray(x, dtype=np.float32)
+    sf.write(os.path.join(WORK, tag + "_in.wav"), x, fs, subtype="FLOAT")
+    jobs.append((tag, [os.path.join(WORK, tag + "_in.wav"), os.path.join(WORK, tag + "_out.wav"), *p, *map(str, extra)]))
+    return len(jobs) - 1
+
+
+def out(k):
+    y, _ = sf.read(os.path.join(WORK, jobs[k][0] + "_out.wav"), dtype="float64", always_2d=True)
+    return y
+
+
+def inp(k):
+    x, _ = sf.read(os.path.join(WORK, jobs[k][0] + "_in.wav"), dtype="float64", always_2d=True)
+    return x
+
+
+def result(k):
+    return results.get(k, {})
+
+
+def run_batch(first=0, label="host rendered"):
+    path = os.path.join(WORK, f"jobs_{first}.txt")
+    with open(path, "w", encoding="utf-8") as f:
+        for _, args in jobs[first:]:
+            f.write("\t".join(args) + "\n")
+    r = subprocess.run([HOST, PLUGIN, "--batch", path], capture_output=True, text=True, timeout=7200,
+                       encoding="utf-8", errors="replace")
+    k = -1
+    for line in r.stdout.splitlines():
+        if line.startswith("format:"):
+            print(line, flush=True)
+        if line.startswith("JOB "):
+            k = first + int(line.split(":")[0][4:])
+        elif line.startswith("RESULT ") and k >= 0:
+            results[k] = dict(kv.split("=", 1) for kv in line.split()[1:] if "=" in kv)
+        elif line.startswith("TEXT ") and k >= 0:
+            name, given, got = line[5:].split("|", 2)
+            texts[(k, name, given)] = got
+        elif line.startswith("SECMS ") and k >= 0:
+            secms[k] = [float(v) for v in line[6:].split(",") if v]
+        elif "NO SUCH PARAMETER" in line or "FAILED" in line or "mismatch" in line or "editor:" in line:
+            print("host:", line, flush=True)
+    done = sum(1 for k in range(first, len(jobs)) if "latency" in results.get(k, {}))
+    n = len(jobs) - first
+    check(f"{label} all {n} jobs", r.returncode == 0 and done == n,
+          f"{done} done, exit code {r.returncode}" + ("" if r.returncode == 0 else " | " + r.stdout[-600:] + r.stderr[-400:]))
+    return done == n
+
+
+# ------------------------------------------------------------------ signals and measurements
+def sine(fs, f, seconds, level_db):
+    t = np.arange(int(round(fs * seconds))) / fs
+    return 10.0 ** (level_db / 20.0) * np.sin(2 * np.pi * f * t)
+
+
+def harm(y, fs, f, nh=10, seconds=1.0):
+    """Coherent DFT over the last `seconds` (whole cycles), mean removed: (H1, [H2..Hnh] in dBc, THD)."""
+    n = int(round(fs * seconds))
+    seg = np.asarray(y[-n:], dtype=np.float64)
+    seg = seg - seg.mean()
+    t = np.arange(n) / fs
+    a = [2.0 * abs(np.dot(seg, np.exp(-2j * np.pi * k * f * t))) / n for k in range(1, nh + 1)]
+    rel = [db(v / a[0]) for v in a[1:]]
+    thd = math.sqrt(sum(v * v for v in a[1:])) / a[0]
+    return a[0], rel, thd
+
+
+def level(y, fs, f, seconds=1.0, end=None):
+    """Level (dBFS, sine peak) of the component at f over `seconds` ending at sample `end` (default: the end)."""
+    y = np.asarray(y, dtype=np.float64)
+    if end is not None:
+        y = y[:end]
+    n = int(round(fs * seconds))
+    seg = y[-n:]
+    t = np.arange(n) / fs
+    return db(2.0 * abs(np.dot(seg, np.exp(-2j * np.pi * f * t))) / n)
+
+
+def envelope_db(y):
+    return 20.0 * np.log10(np.maximum(np.abs(hilbert(np.asarray(y, dtype=np.float64))), 1e-12))
+
+
+def static_gr(excess, ratio, knee=5.0):
+    c = 1.0 - 1.0 / ratio
+    if excess <= 0:
+        return 0.0
+    if excess < knee:
+        return c * excess * excess / (2.0 * knee)
+    return c * (excess - knee / 2.0)
+
+
+def step_max(y, a, b):
+    return float(np.max(np.abs(np.diff(np.asarray(y[a:b], dtype=np.float64)))))
+
+
+FS = 48000
+
+# ======================================================================================= A. compressor and limiter
+# C1 static curve (Fast attack, the limiter off, no make-up, bridge linear)
+c1 = []
+for rec in (3, 1, 0):
+    for ti in (0, 6, 12, 15):
+        for r in range(5):
+            for ex in (2.0, 5.0, 10.0, 20.0):
+                lv = THRESH[ti] + ex
+                if lv > -4.0:
+                    continue
+                c1.append((rec, ti, r, ex, lv, render(f"c1_{rec}_{ti}_{r}_{int(ex)}", sine(FS, 1000, 3.0, lv), FS,
+                                                      comp_only(thresh=ti, ratio=r, crec=rec))))
+# C2 below the threshold
+c2 = render("c2", sine(FS, 1000, 3.0, -32.0), FS, comp_only(thresh=6, ratio=3, crec=3))
+# C3 knee: 4:1, T -30, 1500 ms
+c3 = {lv: render(f"c3_{lv}", sine(FS, 1000, 3.0, lv), FS, comp_only(thresh=6, ratio=3, crec=3)) for lv in (-40.0, -32.0, -24.0, -22.0, -27.5)}
+
+
+# C4 ratios: 100 ms recovery, T -42, 1 kHz -22 then -12 dBFS (2 s each)
+def c4_signal(fs):
+    return np.concatenate([sine(fs, 1000, 2.0, -22.0), sine(fs, 1000, 2.0, -12.0)])
+
+
+c4 = {r: render(f"c4_{r}", c4_signal(FS), FS, comp_only(thresh=0, ratio=r, crec=0)) for r in range(5)}
+
+
+# C5 limiter (compressor off, Fast)
+def lim_only(**kw):
+    base = dict(sat=0, compIn=0, limIn=1, lattack=FAST, lrec=0)
+    base.update(kw)
+    return par(**base)
+
+
+c5a = render("c5a", sine(FS, 1000, 3.0, -2.0), FS, lim_only(level=8))
+c5b = render("c5b", sine(FS, 1000, 3.0, -12.0), FS, lim_only(level=8))
+c5c = render("c5c", sine(FS, 1000, 3.0, -6.0), FS, lim_only(level=0))
+c5d = render("c5d", sine(FS, 1000, 3.0, 5.0), FS, lim_only(level=22))
+
+
+# C6 attack (the hardware's definition: a 10 dB step at 1 kHz, the time until the output is within 1 dB of its final value)
+def step_signal(fs, before, after, t_step=1.0, total=1.6):
+    t = np.arange(int(round(fs * total))) / fs
+    a = np.where(t < t_step, 10.0 ** (before / 20.0), 10.0 ** (after / 20.0))
+    return a * np.sin(2 * np.pi * 1000 * t)
+
+
+c6_lim = {(att, rec): render(f"c6l_{att}_{rec}", step_signal(FS, -12.0, -2.0), FS, lim_only(level=12, lattack=att, lrec=rec))
+          for att in (FAST, SLOW) for rec in (0, 2, 3)}
+c6_comp = {(att, rec, r): render(f"c6c_{att}_{rec}_{r}", step_signal(FS, -22.0, -12.0), FS,
+                                 comp_only(thresh=5, ratio=r, cattack=att, crec=rec))
+           for att in (FAST, SLOW) for rec in (1, 0, 3) for r in range(5)}
+
+
+def attack_ms(k, fs, t_step=1.0):
+    y = out(k)[:, 0]
+    lat = int(result(k).get("latency", 0))
+    e = envelope_db(y)
+    s = int(round(t_step * fs)) + lat
+    final = float(np.median(e[s + int(0.2 * fs):s + int(0.4 * fs)]))
+    seg = e[s:s + int(0.2 * fs)]
+    above = np.where(seg > final + 1.0)[0]
+    if len(above) == 0:
+        return 0.0
+    return (above[-1] + 1) / fs * 1000.0
+
+
+# C7 the Slow attack's 100 Hz high-pass in the side chain
+c7 = {(f, att): render(f"c7_{f}_{att}", sine(FS, f, 4.0 if f < 200 else 3.0, -22.0), FS, comp_only(thresh=0, ratio=3, crec=3, cattack=att))
+      for f in (40, 1000) for att in (FAST, SLOW)}
+
+# C8 fixed recovery times; C9 automatic recovery: a 5 kHz pilot under the threshold shows the gain reduction
+PILOT_DB = -52.0
+
+
+def burst_signal(fs, burst_db, burst_s, after_s, pre_s=0.5):
+    n = int(round(fs * (pre_s + burst_s + after_s)))
+    t = np.arange(n) / fs
+    pilot = 10.0 ** (PILOT_DB / 20.0) * np.sin(2 * np.pi * 5000 * t)
+    gate = ((t >= pre_s) & (t < pre_s + burst_s)).astype(np.float64)
+    ramp = int(0.002 * fs)                     # 2 ms raised-cosine ends: no click into the pilot's band
+    i0, i1 = int(round(pre_s * fs)), int(round((pre_s + burst_s) * fs))
+    w = 0.5 - 0.5 * np.cos(np.pi * np.arange(ramp) / ramp)
+    gate[i0:i0 + ramp] = w
+    gate[i1 - ramp:i1] = w[::-1]
+    burst = 10.0 ** (burst_db / 20.0) * np.sin(2 * np.pi * 1000 * t) * gate
+    return pilot + burst
+
+
+def gr_curve(k, fs, pre_s=0.5):
+    """Gain reduction (dB) over time, read from the 5 kHz pilot, aligned to the input (latency removed)."""
+    y = out(k)[:, 0]
+    lat = int(result(k).get("latency", 0))
+    y = y[lat:]
+    sos = butter(4, [4200, 5800], "bandpass", fs=fs, output="sos")
+    p = sosfiltfilt(sos, y)
+    e = envelope_db(p)
+    ref = float(np.median(e[int(0.15 * fs):int((pre_s - 0.05) * fs)]))
+    return ref - e
+
+
+def recovery_times(k, fs, burst_s, pre_s=0.5):
+    g = gr_curve(k, fs, pre_s)
+    t0 = int(round((pre_s + burst_s + 0.005) * fs))
+    g0 = float(np.mean(g[t0 - 24:t0 + 24]))
+    below = np.where(g[t0:] <= 0.37 * g0)[0]
+    t37 = below[0] / fs if len(below) else float("inf")
+    return g, t0, g0, t37
+
+
+c8_comp = {rec: render(f"c8c_{rec}", burst_signal(FS, -12.0, 1.0, 2.5 * COMP_REC_MS[rec] / 1000 + 0.6), FS,
+                       comp_only(thresh=5, ratio=3, crec=rec)) for rec in range(4)}
+c8_lim = {rec: render(f"c8l_{rec}", burst_signal(FS, -6.0, 1.0, 2.5 * LIM_REC_MS[rec] / 1000 + 0.6), FS,
+                      lim_only(level=0, lrec=rec)) for rec in range(4)}
+c9 = {}
+for sec in ("comp", "lim"):
+    for rec in (A1, A2):
+        for burst in (0.02, 3.0):
+            p = comp_only(thresh=5, ratio=3, crec=rec) if sec == "comp" else lim_only(level=0, lrec=rec)
+            c9[(sec, rec, burst)] = render(f"c9_{sec}_{rec}_{int(burst * 1000)}",
+                                           burst_signal(FS, -12.0 if sec == "comp" else -6.0, burst, 7.0), FS, p)
+
+# C10 stereo link: L -12, R -40 dBFS (T -32, 4:1)
+c10 = {ln: render(f"c10_{ln}", np.stack([sine(FS, 1000, 3.0, -12.0), sine(FS, 1000, 3.0, -40.0)], 1), FS,
+                  comp_only(thresh=5, ratio=3, crec=3, link=ln)) for ln in (1, 0)}
+
+# C11 make-up gain
+c11 = {g: render(f"c11_{g}", sine(FS, 1000, 3.0, -40.0), FS, comp_only(thresh=15, gain=g)) for g in range(11)}
+c11_off = render("c11_off", sine(FS, 1000, 3.0, -40.0), FS, comp_only(compIn=0, thresh=15, gain=10))
+c11_lim = {g: render(f"c11l_{g}", sine(FS, 1000, 3.0, -16.0), FS, comp_only(thresh=15, gain=g, limIn=1, level=0, lrec=0))
+           for g in (0, 2)}
+
+# C12 switching without clicks: 100 Hz -12 dBFS (L) / -18 dBFS (R), T -30, 2:1; one control switched at t = 2 s
+base12 = dict(thresh=6, ratio=1, crec=A1)
+c12_sig = np.stack([sine(FS, 100, 3.0, -12.0), sine(FS, 100, 3.0, -18.0)], 1)
+c12_cases = [
+    ("Comp In on -> off", dict(), "compIn", 0),
+    ("Limit In off -> on (LEVEL -18)", dict(level=0), "limIn", 1),
+    ("Link on -> off", dict(), "link", 0),
+    ("Comp Attack Slow -> Fast", dict(cattack=SLOW), "cattack", FAST),
+    ("Recovery 100 ms -> Auto 2", dict(crec=0), "crec", A2),
+    ("Recovery Auto 2 -> 100 ms", dict(crec=A2), "crec", 0),
+    ("Ratio 1.5:1 -> 6:1", dict(ratio=0), "ratio", 4),
+    ("Ratio 6:1 -> 1.5:1", dict(ratio=4), "ratio", 0),
+    ("Threshold -42 -> -12", dict(thresh=0), "thresh", 15),
+    ("Threshold -12 -> -42", dict(thresh=15), "thresh", 0),
+    ("Gain 0 -> +20 dB", dict(gain=0), "gain", 10),
+    ("Gain +20 -> 0 dB", dict(gain=10), "gain", 0),
+    ("Level -18 -> -7 (limiter on)", dict(limIn=1, level=0), "level", 22),
+    ("Level -7 -> -18 (limiter on)", dict(limIn=1, level=22), "level", 0),
+    ("Mix 100 -> 0 %", dict(), "mix", 0.0),
+    ("Output -12 -> +12 dB", dict(output=-12.0), "output", 12.0),
+    ("Bypass off -> on", dict(), "bypass", 1),
+    ("Bypass on -> off", dict(bypass=1), "bypass", 0),
+]
+# (recorded, not judged: the limiter set to start limiting at the switch catches the 100 Hz wave within about 2 ms,
+#  the attack it has for any loud sound; that is not a click of the switch)
+c12_info = [("Limit In off -> on while 4 dB over LEVEL -18 (GAIN +6)", dict(level=0, gain=3), "limIn", 1),
+            ("Level -7 -> -18 while the signal is 4 dB over it (GAIN +6)", dict(limIn=1, level=22, gain=3), "level", 0)]
+c12 = []
+for name, extra_kw, key, to in c12_cases + c12_info:
+    kw = dict(base12)
+    kw.update(extra_kw)
+    a = render("c12_ref", c12_sig, FS, par(**kw))
+    b = render("c12_sw", c12_sig, FS, par(**kw), change(2.0, key, to))
+    c12.append((name, a, b))
+
+# C13 robustness
+c13_silence = render("c13_silence", np.zeros((2 * FS, 2)), FS, par())
+c13_bad = {}
+for what, v in (("NaN", np.nan), ("Inf", np.inf), ("1e30", 1e30)):
+    x = sine(FS, 1000, 2.0, -12.0)
+    x[FS // 2] = v
+    c13_bad[what] = render(f"c13_{what}", x, FS, par(compIn=0))
+c13_ref = render("c13_ref", sine(FS, 1000, 2.0, -12.0), FS, par(compIn=0))
+rng = np.random.default_rng(7)
+noise_sig = np.stack([rng.standard_normal(3 * FS) * 0.1, rng.standard_normal(3 * FS) * 0.1], 1) \
+    + np.stack([sine(FS, 60, 3.0, -10.0)] * 2, 1)
+blocks_extra = [] if IS_AU else ["--double"]
+c13_fixed = render("c13_fixed", noise_sig, FS, par(limIn=1, link=0, drive=6.0), blocks_extra)
+c13_random = render("c13_random", noise_sig, FS, par(limIn=1, link=0, drive=6.0), ["--random", "--block", "2048"] + blocks_extra)
+c13_fresh = render("c13_fresh", noise_sig, FS, par(limIn=1, drive=6.0, mix=70.0))
+c13_reset = render("c13_reset", noise_sig, FS, par(limIn=1, drive=6.0, mix=70.0), ["--reset"])
+
+# C14 sample rates: C4 and C6 at 44.1 / 48 / 96 / 192 kHz
+RATES14 = (44100, 48000, 96000, 192000)
+c14_c4 = {(fs, r): render(f"c14r_{fs}_{r}", c4_signal(fs), fs, comp_only(thresh=0, ratio=r, crec=0)) for fs in RATES14 for r in range(5)}
+c14_c6 = {}
+for fs in RATES14:
+    for att in (FAST, SLOW):
+        c14_c6[(fs, "lim", att, 0)] = render(f"c14l_{fs}_{att}", step_signal(fs, -12.0, -2.0), fs, lim_only(level=12, lattack=att, lrec=0))
+        for r in range(5):
+            c14_c6[(fs, "comp", att, r)] = render(f"c14c_{fs}_{att}_{r}", step_signal(fs, -22.0, -12.0), fs,
+                                                  comp_only(thresh=5, ratio=r, cattack=att, crec=1))
+
+# ======================================================================================= B. saturation
+s1 = {}
+for fs in (44100, 48000, 96000):
+    for f in (10, 20, 50, 1000, 20000):
+        if f == 20000 and fs == 96000:
+            continue
+        s1[(fs, f)] = render(f"s1_{fs}_{f}", sine(fs, f, 5.0 if f < 100 else 2.0, -40.0), fs, sat_only())
+s2 = {lv: render(f"s2_{lv}", sine(FS, 1000, 3.0, lv), FS, sat_only()) for lv in (-30.0, -18.0, -6.0, 0.0, 4.0)}
+s3 = {(f, lv): render(f"s3_{f}_{lv}", sine(FS, f, 4.0, lv), FS, sat_only())
+      for f, lv in ((20, -30.0), (20, -6.0), (20, 0.0), (50, -6.0), (50, 0.0), (100, 0.0))}
+s4 = {(f, lv, d): render(f"s4_{f}_{lv}_{d}", sine(FS, f, 4.0 if f < 100 else 3.0, lv), FS, sat_only(drive=d))
+      for f in (1000, 50) for lv, d in ((-18.0, 12.0), (-6.0, 0.0))}
+s5 = {d: render(f"s5_{d}", sine(FS, 1000, 2.0, -40.0), FS, sat_only(drive=d)) for d in (-12.0, 0.0, 12.0, 18.0)}
+s6 = {(f, d): render(f"s6_{f}_{d}", sine(FS, f, 1.5, 0.0), FS, sat_only(drive=d)) for f in (5003, 10007, 15013) for d in (0.0, 12.0, 18.0)}
+RATES7 = (44100, 48000, 88200, 96000, 176400, 192000)
+s7 = {(fs, f, lv): render(f"s7_{fs}_{f}", sine(fs, f, 4.0 if f < 100 else 3.0, lv), fs, sat_only(drive=6.0))
+      for fs in RATES7 for f, lv in ((50, -6.0), (1000, 0.0))}
+s8_off = render("s8_off", sine(FS, 1000, 3.0, 0.0), FS, sat_only(drive=12.0, sat=0))
+s8_sig = sine(FS, 1000, 3.0, -6.0) + sine(FS, 40, 3.0, -6.0)
+s8_sw = {to: render(f"s8_sw_{to}", s8_sig, FS, sat_only(drive=12.0, sat=1 - to), change(1.5, "sat", to)) for to in (0, 1)}
+s9_sig = sine(FS, 50, 3.0, 0.0) + sine(FS, 3000, 3.0, -12.0)
+s9 = render("s9", s9_sig, FS, sat_only(drive=-12.0), change(1.5, "drive", 18.0))
+
+
+def bursts(fs, lv, seconds=6.0):
+    t = np.arange(int(round(fs * seconds))) / fs
+    return 10.0 ** (lv / 20.0) * np.sin(2 * np.pi * 1000 * t) * ((t % 0.5) < 0.25)
+
+
+s10 = {(d, lv): render(f"s10_{d}_{lv}", bursts(FS, lv), FS, sat_only(drive=d)) for d, lv in ((18.0, -2.0), (0.0, 0.0))}
+t11 = np.arange(3 * FS) / FS
+s11 = {
+    "DC step 0.5": render("s11_dc", np.where(t11 > 0.5, 0.5, 0.0), FS, par(drive=18.0)),
+    "10 Hz +12 dBFS": render("s11_10hz", sine(FS, 10, 3.0, 12.0), FS, par(drive=18.0, limIn=1)),
+    "white noise sigma 2": render("s11_noise", np.random.default_rng(3).standard_normal(3 * FS) * 2.0, FS, par(drive=18.0, limIn=1)),
+    "30 Hz square 0 dBFS": render("s11_square", np.sign(np.sin(2 * np.pi * 30 * t11)), FS, par(drive=18.0)),
+}
+
+
+def smpte(fs, peak_db, seconds=3.0):
+    t = np.arange(int(round(fs * seconds))) / fs
+    a = 10.0 ** (peak_db / 20.0)
+    return a * (0.8 * np.sin(2 * np.pi * 60 * t) + 0.2 * np.sin(2 * np.pi * 7000 * t))
+
+
+s13 = {pk: render(f"s13_{pk}", smpte(FS, pk), FS, sat_only()) for pk in (-12.0, -6.0, 0.0)}
+
+# ======================================================================================= C. the plug-in as a whole
+k1 = {fs: render(f"k1_{fs}", sine(fs, 1000, 2.0, -20.0), fs, par(compIn=0, sat=0)) for fs in (32000, 44100, 48000, 88200, 96000, 176400, 192000)}
+k1_imp = {}
+for fs in (44100, 48000, 88200, 96000):
+    x = np.zeros(fs)
+    x[fs // 2] = 0.5
+    k1_imp[fs] = render(f"k1i_{fs}", x, fs, par(compIn=0, sat=0))
+k2_exact = render("k2_exact", noise_sig, FS, par(limIn=1, drive=6.0), change(1.0, "bypass", 1))
+k2_dip = render("k2_dip", sine(FS, 1000, 3.0, -6.0), FS, par(), change(1.5, "bypass", 1))
+k3_mix0 = render("k3_mix0", noise_sig, FS, par(mix=0.0, thresh=0, ratio=3, limIn=1, level=0))
+k3_off = render("k3_off", noise_sig, FS, par(compIn=0, limIn=0))
+k3_lin = {m: render(f"k3_mix{int(m)}", sine(FS, 1000, 3.0, -12.0), FS, par(sat=0, thresh=3, ratio=1, crec=3, mix=m)) for m in (0.0, 50.0, 100.0)}
+k3_jump = render("k3_jump", sine(FS, 1000, 3.0, -12.0) + sine(FS, 70, 3.0, -12.0), FS, par(thresh=3), change(1.5, "mix", 0.0))
+k4_values = dict(compIn=0, thresh=3, ratio=4, cattack=FAST, crec=5, gain=7, limIn=1, level=5, lattack=SLOW, lrec=2, link=0,
+                 drive=7.5, sat=0, mix=37.5, output=-3.25, bypass=1)
+k4 = render("k4_state", sine(FS, 1000, 0.5, -20.0), FS, par(**k4_values), ["--state"])
+k5_f = render("k5_float", noise_sig, FS, par(limIn=1, drive=9.0, link=0, mix=80.0))
+k5_d = None if IS_AU else render("k5_double", noise_sig, FS, par(limIn=1, drive=9.0, link=0, mix=80.0), ["--double"])
+mono_sig = rng.standard_normal(2 * FS) * 0.15 + sine(FS, 80, 2.0, -9.0)
+k6_mono = {ln: render(f"k6_mono_{ln}", mono_sig, FS, par(link=ln, limIn=1, drive=6.0)) for ln in (0, 1)}
+k6_stereo = {ln: render(f"k6_st_{ln}", np.stack([mono_sig, mono_sig], 1), FS, par(link=ln, limIn=1, drive=6.0)) for ln in (0, 1)}
+tail_sig = np.concatenate([rng.standard_normal(FS) * 10 ** (-6 / 20) + sine(FS, 30, 1.0, -6.0), np.zeros(4 * FS)])
+k7 = render("k7_tail", tail_sig, FS, par(limIn=1, drive=12.0))
+k8 = render("k8_texts", sine(FS, 1000, 0.2, -20.0), FS, par(), ["--choices",
+            "--text", "Comp Recovery=a1", "--text", "Comp Recovery=A1", "--text", "Comp Recovery=auto1", "--text", "Comp Recovery=auto 1",
+            "--text", "Comp Recovery=a2", "--text", "Limit Recovery=Auto 2", "--text", "Comp Attack=fast", "--text", "Limit Attack=SLOW",
+            "--text", "Limit Level=-17.4", "--text", "Comp Ratio=1,5", "--text", "Comp Ratio=4", "--text", "Comp Threshold=-17.4",
+            "--text", "Comp Gain=+6 dB", "--text", "Comp Recovery=1500", "--text", "Drive=+1.5", "--text", "Drive=-0",
+            "--text", "Mix=37.5", "--text", "Mix=150", "--text", "Output=" + "−3,5", "--text", "Mix=abc"])
+k9 = render("k9_editor", sine(FS, 1000, 1.0, -12.0), FS, par(), ["--editor"])
+
+print(f"rendering {len(jobs)} jobs ...", flush=True)
+ok = run_batch()
+
+# ------------------------------------------------------------------ separate batches: timing (nothing else running in the host)
+first_timing = len(jobs)
+speed_sig = np.random.default_rng(11).standard_normal((20 * FS, 2)) * 0.05
+k10 = [render("k10_speed", speed_sig, FS, par(thresh=6, ratio=3, limIn=1, level=22, crec=A1, drive=12.0, sat=1)) for _ in range(3)]
+den_sig = np.concatenate([np.random.default_rng(5).standard_normal((2 * FS, 2)) * 0.5, np.zeros((120 * FS, 2))])
+s12 = render("s12_denormal", den_sig, FS, par(limIn=1, drive=6.0), ["--timing"])
+ok = run_batch(first_timing, "host rendered the timing batch:") and ok
+if not ok:
+    print("some renders failed: the checks below may be incomplete", flush=True)
+
+# ======================================================================================= checks
+print("--- A. compressor and limiter", flush=True)
+# (the deviation is the gain reduction measured minus the curve's: between the peaks of a sine a fast recovery lets
+#  go a little, so the reduction falls short of the curve, the more the faster the recovery)
+for rec, lo, hi in ((3, -0.25, 0.10), (1, -0.40, 0.10), (0, -0.75, 0.10)):
+    devs = []
+    for (rr, ti, r, ex, lv, k) in c1:
+        if rr != rec:
+            continue
+        o = level(out(k)[:, 0], FS, 1000)
+        devs.append(((lv - o) - static_gr(ex, RATIOS[r]), ti, r, ex))
+    worst_lo = min(devs)
+    worst_hi = max(devs)
+    check(f"C1 static curve, recovery {COMP_REC_MS[rec]:.0f} ms: gain reduction - curve within [{lo}, {hi}] dB ({len(devs)} points)",
+          worst_lo[0] >= lo and worst_hi[0] <= hi,
+          f"{worst_lo[0]:+.3f} (T {THRESH[worst_lo[1]]:.0f}, {RATIOS[worst_lo[2]]}:1, +{worst_lo[3]:.0f}) .. "
+          f"{worst_hi[0]:+.3f} (T {THRESH[worst_hi[1]]:.0f}, {RATIOS[worst_hi[2]]}:1, +{worst_hi[3]:.0f})")
+
+o2 = level(out(c2)[:, 0], FS, 1000)
+check("C2 2 dB under the threshold: output = input within 0.01 dB", abs(o2 + 32.0) <= 0.01, f"{o2 + 32.0:+.4f} dB")
+
+o3 = {lv: level(out(k)[:, 0], FS, 1000) for lv, k in c3.items()}
+sl_lo = (o3[-32.0] - o3[-40.0]) / 8.0
+sl_hi = (o3[-22.0] - o3[-24.0]) / 2.0
+gr25 = -27.5 - o3[-27.5]
+check("C3 4:1 slope from T-10 to T-2 dB = 1.00 +- 0.01", abs(sl_lo - 1.0) <= 0.01, f"{sl_lo:.4f}")
+check("C3 4:1 slope from T+6 to T+8 dB = 0.25 +- 0.02", abs(sl_hi - 0.25) <= 0.02, f"{sl_hi:.4f}")
+check("C3 gain reduction 2.5 dB over the threshold = 0.47 +- 0.05 dB (curve 0.469)", abs(gr25 - 0.47) <= 0.05, f"{gr25:.3f} dB")
+
+C4_HW = [(6.5, 1.0), (5.0, 1.0), (3.5, 1.0), (2.5, 0.5), (1.5, 0.5)]
+C4_MODEL = [6.81, 5.15, 3.50, 2.67, 1.84]
+c4_values = {}
+for r, k in c4.items():
+    y = out(k)[:, 0]
+    lat = int(result(k).get("latency", 0))
+    d = level(y, FS, 1000, 0.5, end=4 * FS + lat) - level(y, FS, 1000, 0.5, end=2 * FS + lat)
+    c4_values[r] = d
+    hw, tol = C4_HW[r]
+    check(f"C4 {RATIOS[r]}:1, input -22 -> -12 dBFS: output rises {hw} +- {tol} dB (hardware table)", abs(d - hw) <= tol, f"{d:.3f} dB")
+    check(f"C4 {RATIOS[r]}:1: ... and {C4_MODEL[r]} +- 0.15 dB (design model)", abs(d - C4_MODEL[r]) <= 0.15, f"{d:.3f} dB")
+
+o5a = level(out(c5a)[:, 0], FS, 1000)
+o5b = level(out(c5b)[:, 0], FS, 1000)
+o5c = level(out(c5c)[:, 0], FS, 1000)
+o5d = level(out(c5d)[:, 0], FS, 1000)
+check("C5 limiter LEVEL -14, 50 ms, input -2 dBFS: output -14.0 +- 0.2 dBFS", abs(o5a + 14.0) <= 0.2, f"{o5a:.3f} dBFS")
+check("C5 input -12 -> -2 dBFS: output changes <= 0.2 dB", abs(o5a - o5b) <= 0.2, f"{o5a - o5b:+.3f} dB")
+check("C5 LEVEL -18, input -6 dBFS: output -18 +- 0.35 dBFS", abs(o5c + 18.0) <= 0.35, f"{o5c:.3f} dBFS")
+check("C5 LEVEL -7, input +5 dBFS: output -7 +- 0.35 dBFS", abs(o5d + 7.0) <= 0.35, f"{o5d:.3f} dBFS")
+
+for att, want, tol in ((FAST, 2.0, 0.5), (SLOW, 4.0, 0.6)):
+    times = {rec: attack_ms(c6_lim[(att, rec)], FS) for rec in (0, 2, 3)}
+    check(f"C6 limiter attack {'Fast' if att == FAST else 'Slow'}: {want} +- {tol} ms (recovery 50 / 200 / 800 ms)",
+          all(abs(t - want) <= tol for t in times.values()), " / ".join(f"{t:.2f}" for t in times.values()) + " ms")
+for att, want, tol_main, tol_other in ((FAST, 3.0, 0.6, 1.0), (SLOW, 6.0, 0.7, 1.3)):
+    for rec in (1, 0, 3):
+        times = [attack_ms(c6_comp[(att, rec, r)], FS) for r in range(5)]
+        tol = tol_main if rec == 1 else tol_other
+        check(f"C6 compressor attack {'Fast' if att == FAST else 'Slow'}, recovery {COMP_REC_MS[rec]:.0f} ms: {want} +- {tol} ms (5 ratios)",
+              all(abs(t - want) <= tol for t in times), " / ".join(f"{t:.2f}" for t in times) + " ms")
+
+gr7 = {key: -22.0 - level(out(k)[:, 0], FS, key[0]) for key, k in c7.items()}
+check("C7 40 Hz: Slow reduces at least 5 dB less than Fast", gr7[(40, SLOW)] <= gr7[(40, FAST)] - 5.0,
+      f"Fast {gr7[(40, FAST)]:.2f} dB, Slow {gr7[(40, SLOW)]:.2f} dB")
+check("C7 1 kHz: Fast and Slow within 0.3 dB", abs(gr7[(1000, SLOW)] - gr7[(1000, FAST)]) <= 0.3,
+      f"Fast {gr7[(1000, FAST)]:.2f} dB, Slow {gr7[(1000, SLOW)]:.2f} dB")
+
+for rec, k in c8_comp.items():
+    _, _, g0, t37 = recovery_times(k, FS, 1.0)
+    want = COMP_REC_MS[rec] / 1000.0
+    check(f"C8 compressor recovery {COMP_REC_MS[rec]:.0f} ms: 37 % after {want * 1000:.0f} ms +- 10 % + 5 ms",
+          abs(t37 - want) <= 0.1 * want + 0.005, f"{t37 * 1000:.1f} ms from {g0:.1f} dB")
+for rec, k in c8_lim.items():
+    _, _, g0, t37 = recovery_times(k, FS, 1.0)
+    want = LIM_REC_MS[rec] / 1000.0
+    check(f"C8 limiter recovery {LIM_REC_MS[rec]:.0f} ms: 37 % after {want * 1000:.0f} ms +- 10 % + 5 ms",
+          abs(t37 - want) <= 0.1 * want + 0.005, f"{t37 * 1000:.1f} ms from {g0:.1f} dB")
+
+C9_LIMITS = {A1: dict(short=(0.10, 0.18), long=(1.2, 1.8), held=0.50, tau=2.0),
+             A2: dict(short=(0.05, 0.10), long=(4.0, 5.5), held=0.75, tau=5.0)}
+for sec in ("comp", "lim"):
+    for rec in (A1, A2):
+        lim9 = C9_LIMITS[rec]
+        _, _, _, t_short = recovery_times(c9[(sec, rec, 0.02)], FS, 0.02)
+        g, t0, g0, t_long = recovery_times(c9[(sec, rec, 3.0)], FS, 3.0)
+        held = float(np.mean(g[t0 + int(0.5 * FS) - 24:t0 + int(0.5 * FS) + 24])) / g0
+        a, b = t0 + 2 * FS, t0 + 4 * FS
+        tt = np.arange(a, b) / FS
+        slope = np.polyfit(tt, np.log(np.maximum(g[a:b], 1e-6)), 1)[0]
+        tau = -1.0 / slope
+        name = f"C9 {'compressor' if sec == 'comp' else 'limiter'} {'A1' if rec == A1 else 'A2'}"
+        check(f"{name}: after a 20 ms burst 37 % in {lim9['short'][0]}-{lim9['short'][1]} s", lim9["short"][0] <= t_short <= lim9["short"][1],
+              f"{t_short:.3f} s")
+        check(f"{name}: after a 3 s burst 37 % in {lim9['long'][0]}-{lim9['long'][1]} s", lim9["long"][0] <= t_long <= lim9["long"][1],
+              f"{t_long:.3f} s from {g0:.1f} dB")
+        check(f"{name}: 0.5 s after a 3 s burst at least {lim9['held'] * 100:.0f} % of it left", held >= lim9["held"], f"{held * 100:.1f} %")
+        check(f"{name}: time constant 2-4 s after it {lim9['tau']} s +- 10 %", abs(tau / lim9["tau"] - 1.0) <= 0.10, f"{tau:.3f} s")
+        check(f"{name}: 37 % time after 3 s / after 20 ms >= 5", t_long / max(t_short, 1e-9) >= 5.0, f"{t_long / max(t_short, 1e-9):.1f}")
+
+gl = {ln: (-12.0 - level(out(k)[:, 0], FS, 1000), -40.0 - level(out(k)[:, 1], FS, 1000)) for ln, k in c10.items()}
+check("C10 Link on: the quiet channel is reduced as much as the loud one (+- 0.1 dB)", abs(gl[1][1] - gl[1][0]) <= 0.1,
+      f"L {gl[1][0]:.2f} dB, R {gl[1][1]:.2f} dB")
+check("C10 Link off: the quiet channel is not reduced (< 0.02 dB)", gl[0][1] < 0.02, f"L {gl[0][0]:.2f} dB, R {gl[0][1]:.4f} dB")
+
+worst = max(abs(level(out(k)[:, 0], FS, 1000) - (-40.0 + 2.0 * g)) for g, k in c11.items())
+check("C11 GAIN 0 .. +20 dB (11 positions) under the threshold: output = input + GAIN +- 0.05 dB", worst <= 0.05, f"worst {worst:.4f} dB")
+o11 = level(out(c11_off)[:, 0], FS, 1000)
+check("C11 COMPRESS off: GAIN +20 has no effect (+- 0.01 dB)", abs(o11 + 40.0) <= 0.01, f"{o11 + 40.0:+.4f} dB")
+lgr = {g: (-16.0 + 2.0 * g) - level(out(k)[:, 0], FS, 1000) for g, k in c11_lim.items()}
+check("C11 the limiter hears the make-up: GAIN +4 adds 4 +- 0.3 dB of limiting", abs(lgr[2] - lgr[0] - 4.0) <= 0.3,
+      f"{lgr[0]:.2f} -> {lgr[2]:.2f} dB")
+
+hp12 = butter(8, 12000, "highpass", fs=FS, output="sos")
+for name, a, b in c12:
+    d = out(b) - out(a)
+    lat = int(result(b).get("latency", 0))
+    i0 = 2 * FS + lat
+    hf = sosfilt(hp12, d, axis=0)
+    peak = db(np.max(np.abs(hf[i0 - FS // 20:i0 + FS // 20])))
+    if any(name == c[0] for c in c12_info):
+        print(f"  (C12 {name}: difference above 12 kHz {peak:.1f} dBFS, recorded)", flush=True)
+    else:
+        check(f"C12 switching {name}: no click (difference above 12 kHz < -70 dBFS)", peak < -70.0, f"{peak:.1f} dBFS")
+
+ys = out(c13_silence)
+check("C13 a new instance given silence gives silence (exactly 0)", float(np.max(np.abs(ys))) == 0.0, f"peak {np.max(np.abs(ys)):.3e}")
+yr = out(c13_ref)
+for what, k in c13_bad.items():
+    y = out(k)
+    nf = int(result(k).get("nonfinite", -1))
+    lat = int(result(k).get("latency", 0))
+    tail = slice(FS + lat, 2 * FS)
+    rel = db(np.sqrt(np.mean((y[tail] - yr[tail]) ** 2)) / np.sqrt(np.mean(yr[tail] ** 2)))
+    check(f"C13 one {what} sample: no NaN or Inf out, 0.5 s later within -60 dB of the clean render", nf == 0 and rel <= -60.0,
+          f"non-finite {nf}, difference {rel:.1f} dB")
+d13 = out(c13_random) - out(c13_fixed)
+rel13 = db(np.max(np.abs(d13)) / np.max(np.abs(out(c13_fixed)))) if np.max(np.abs(d13)) > 0 else -400.0
+check(f"C13 random blocks 1..2048 = blocks of 512 ({'32' if IS_AU else '64'}-bit): difference <= -180 dB", rel13 <= -180.0, f"{rel13:.1f} dB")
+d13r = out(c13_reset) - out(c13_fresh)
+rel13r = db(np.max(np.abs(d13r)) / np.max(np.abs(out(c13_fresh)))) if np.max(np.abs(d13r)) > 0 else -400.0
+check("C13 after a host reset the same audio gives the render of a new instance", rel13r <= -180.0, f"{rel13r:.1f} dB")
+
+c14_c4_vals = {}
+for (fs, r), k in c14_c4.items():
+    y = out(k)[:, 0]
+    lat = int(result(k).get("latency", 0))
+    c14_c4_vals[(fs, r)] = level(y, fs, 1000, 0.5, end=4 * fs + lat) - level(y, fs, 1000, 0.5, end=2 * fs + lat)
+spread4 = max(max(c14_c4_vals[(fs, r)] for fs in RATES14) - min(c14_c4_vals[(fs, r)] for fs in RATES14) for r in range(5))
+check("C14 C4 at 44.1 / 48 / 96 / 192 kHz: the same within 0.05 dB", spread4 <= 0.05, f"largest spread {spread4:.4f} dB")
+spread6 = 0.0
+for key in set(k[1:] for k in c14_c6):
+    ts = [attack_ms(c14_c6[(fs,) + key], fs) for fs in RATES14]
+    spread6 = max(spread6, max(ts) - min(ts))
+check("C14 C6 at 44.1 / 48 / 96 / 192 kHz: attack times the same within 0.2 ms", spread6 <= 0.2, f"largest spread {spread6:.3f} ms")
+
+print("--- B. saturation", flush=True)
+S1_WANT = {10: (-1.30, 0.15), 20: (-0.35, 0.10), 50: (-0.06, 0.04), 1000: (0.0, 0.02)}
+for (fs, f), k in s1.items():
+    g = level(out(k)[:, 0], fs, f) + 40.0
+    if f == 20000:
+        lo, hi = (-0.20, 0.02) if fs == 48000 else (-0.30, 0.0)
+        check(f"S1 {fs / 1000:g} kHz: 20 kHz response in [{lo}, {hi}] dB", lo <= g <= hi, f"{g:+.3f} dB")
+    else:
+        want, tol = S1_WANT[f]
+        check(f"S1 {fs / 1000:g} kHz: {f} Hz response {want:+.2f} +- {tol} dB", abs(g - want) <= tol, f"{g:+.3f} dB")
+
+S2_H2 = {-30.0: -100.1, -18.0: -88.1, -6.0: -75.7, 0.0: -61.9, 4.0: -42.3}
+S2_H3 = {0.0: -68.6, 4.0: -45.5}
+for lv, k in s2.items():
+    _, rel, thd = harm(out(k)[:, 0], FS, 1000)
+    check(f"S2 1 kHz {lv:+.0f} dBFS: H2 {S2_H2[lv]} +- 1.5 dBc", abs(rel[0] - S2_H2[lv]) <= 1.5, f"{rel[0]:.1f} dBc")
+    if lv in S2_H3:
+        check(f"S2 1 kHz {lv:+.0f} dBFS: H3 {S2_H3[lv]} +- 1.5 dBc", abs(rel[1] - S2_H3[lv]) <= 1.5, f"{rel[1]:.1f} dBc")
+    if lv == 4.0:
+        check("S2 1 kHz +4 dBFS: THD 0.85 .. 1.15 %", 0.85 <= thd * 100 <= 1.15, f"{thd * 100:.3f} %")
+    else:
+        check(f"S2 1 kHz {lv:+.0f} dBFS: H2 at least 5 dB over H3", rel[0] - rel[1] >= 5.0, f"H2 {rel[0]:.1f}, H3 {rel[1]:.1f} dBc")
+
+S3_WANT = {(20, -30.0): (0.039, None, None), (20, -6.0): (0.617, None, -45.3), (20, 0.0): (3.34, None, -29.8),
+           (50, -6.0): (0.068, None, None), (50, 0.0): (0.225, -55.7, -56.3), (100, 0.0): (0.111, None, None)}
+for key, k in s3.items():
+    f, lv = key
+    _, rel, thd = harm(out(k)[:, 0], FS, f)
+    want_thd, want2, want3 = S3_WANT[key]
+    check(f"S3 {f} Hz {lv:+.0f} dBFS: THD {want_thd} % +- 15 %", abs(thd * 100 / want_thd - 1.0) <= 0.15, f"{thd * 100:.4f} %")
+    if want2 is not None:
+        check(f"S3 {f} Hz {lv:+.0f} dBFS: H2 {want2} +- 1 dBc", abs(rel[0] - want2) <= 1.0, f"{rel[0]:.1f} dBc")
+    if want3 is not None:
+        check(f"S3 {f} Hz {lv:+.0f} dBFS: H3 {want3} +- 1 dBc", abs(rel[1] - want3) <= 1.0, f"{rel[1]:.1f} dBc")
+
+for f in (1000, 50):
+    _, a, _ = harm(out(s4[(f, -18.0, 12.0)])[:, 0], FS, f)
+    _, b, _ = harm(out(s4[(f, -6.0, 0.0)])[:, 0], FS, f)
+    dd = max(abs(a[0] - b[0]), abs(a[1] - b[1]))
+    check(f"S4 {f} Hz: -18 dBFS with DRIVE +12 = -6 dBFS with DRIVE 0 (H2, H3 within 0.1 dB)", dd <= 0.1,
+          f"H2 {a[0]:.2f} / {b[0]:.2f}, H3 {a[1]:.2f} / {b[1]:.2f} dBc")
+
+g5 = {d: level(out(k)[:, 0], FS, 1000) for d, k in s5.items()}
+worst5 = max(abs(g5[d] - g5[0.0]) for d in g5)
+check("S5 small signal: the level does not depend on DRIVE (-12 / +12 / +18 against 0, +- 0.01 dB)", worst5 <= 0.01, f"worst {worst5:.4f} dB")
+
+
+def alias_db(y, fs, f):
+    n = fs
+    seg = np.asarray(y[-n:], dtype=np.float64)
+    P = np.abs(np.fft.rfft(seg * np.blackman(n))) ** 2
+    fr = np.fft.rfftfreq(n, 1.0 / fs)
+    fund = P[int(round(f)) - 4:int(round(f)) + 5].sum()
+    band = (fr >= 20) & (fr <= 20000)
+    harmonic = np.zeros_like(band)
+    k = 1
+    while k * f < fs / 2:
+        harmonic |= np.abs(fr - k * f) <= 5
+        k += 1
+    idx = np.where(band & ~harmonic)[0]
+    return 10.0 * math.log10(max(P[idx].sum(), 1e-300) / fund)
+
+
+S6_LIMIT = {(5003, 0.0): -110, (10007, 0.0): -110, (15013, 0.0): -110, (5003, 12.0): -105, (10007, 12.0): -70}
+for key, k in s6.items():
+    a = alias_db(out(k)[:, 0], FS, key[0])
+    if key in S6_LIMIT:
+        check(f"S6 aliasing {key[0]} Hz 0 dBFS DRIVE {key[1]:+.0f}: <= {S6_LIMIT[key]} dB", a <= S6_LIMIT[key], f"{a:.1f} dB")
+    else:
+        print(f"  (S6 aliasing {key[0]} Hz 0 dBFS DRIVE {key[1]:+.0f}: {a:.1f} dB, recorded)", flush=True)
+
+for f, lv, w2, w3 in ((50, -6.0, -55.7, -56.3), (1000, 0.0, -32.4, -35.5)):
+    h2s, h3s = [], []
+    for fs in RATES7:
+        _, rel, _ = harm(out(s7[(fs, f, lv)])[:, 0], fs, f)
+        h2s.append(rel[0])
+        h3s.append(rel[1])
+    spread = max(max(h2s) - min(h2s), max(h3s) - min(h3s))
+    check(f"S7 {f} Hz {lv:+.0f} dBFS DRIVE +6 at 44.1 .. 192 kHz: H2 / H3 within 0.2 dB of each other", spread <= 0.2,
+          f"H2 {min(h2s):.2f} .. {max(h2s):.2f}, H3 {min(h3s):.2f} .. {max(h3s):.2f} dBc")
+    check(f"S7 {f} Hz: H2 {w2} / H3 {w3} +- 1 dBc (48 kHz)", abs(h2s[1] - w2) <= 1.0 and abs(h3s[1] - w3) <= 1.0,
+          f"H2 {h2s[1]:.2f}, H3 {h3s[1]:.2f} dBc")
+
+_, rel8, _ = harm(out(s8_off)[:, 0], FS, 1000)
+check("S8 SAT off, DRIVE +12, 1 kHz 0 dBFS: H2 and H3 <= -130 dBc", rel8[0] <= -130 and rel8[1] <= -130, f"H2 {rel8[0]:.1f}, H3 {rel8[1]:.1f} dBc")
+for to, k in s8_sw.items():
+    y = out(k)[:, 0]
+    lat = int(result(k).get("latency", 0))
+    s0 = int(1.5 * FS) + lat
+    ref = max(step_max(y, FS // 2, s0 - 100), step_max(y, s0 + FS // 4, len(y)))
+    sw = step_max(y, s0 - 100, s0 + FS // 4)
+    check(f"S8 SAT {'on -> off' if to == 0 else 'off -> on'} while playing: largest sample step <= 1.1 x the steady one", sw <= 1.1 * ref,
+          f"{sw:.5f} against {ref:.5f}")
+y9 = out(s9)[:, 0]
+lat9 = int(result(s9).get("latency", 0))
+s0 = int(1.5 * FS) + lat9
+ref9 = max(step_max(y9, FS // 2, s0 - 100), step_max(y9, s0 + FS // 4, len(y9)))
+sw9 = step_max(y9, s0 - 100, s0 + FS // 4)
+check("S9 DRIVE -12 -> +18 in one step while playing: largest sample step <= 1.1 x the steady one, output finite",
+      sw9 <= 1.1 * ref9 and int(result(s9).get("nonfinite", -1)) == 0, f"{sw9:.5f} against {ref9:.5f}")
+
+lp15 = butter(2, 15.0, "lowpass", fs=FS, output="sos")
+for (d, lv), k in s10.items():
+    y = out(k)[:, 0]
+    w = sosfilt(lp15, sosfilt(lp15, y))
+    r = db(np.sqrt(np.mean(w[FS:] ** 2)) / np.sqrt(np.mean(y[FS:] ** 2)))
+    lim10 = -28.0 if d == 18.0 else -50.0
+    check(f"S10 1 kHz bursts {lv:+.0f} dBFS DRIVE {d:+.0f}: content below 15 Hz <= {lim10} dB of the output", r <= lim10, f"{r:.1f} dB")
+
+for name, k in s11.items():
+    nf = int(result(k).get("nonfinite", -1))
+    check(f"S11 {name} at DRIVE +18: every output sample finite", nf == 0, f"non-finite {nf}")
+
+times = secms.get(s12, [])
+if len(times) >= 120:
+    noise_t = float(np.mean(times[0:2]))
+    late = float(np.max(times[100:120]))
+    check("S12 120 s of silence after noise: no slow-down (100-120 s per second <= 1.5 x the noise)", late <= 1.5 * noise_t,
+          f"{late:.2f} ms against {noise_t:.2f} ms per second of audio")
+else:
+    check("S12 denormal timing available", False, f"{len(times)} seconds timed")
+
+S13_WANT = {-12.0: 0.018, -6.0: 0.037, 0.0: 0.203}
+for pk, k in s13.items():
+    y = out(k)[:, 0]
+    n = FS
+    seg = y[-n:]
+    t = np.arange(n) / FS
+    amp = lambda f: 2 * abs(np.dot(seg, np.exp(-2j * np.pi * f * t))) / n
+    c = amp(7000)
+    sb = math.sqrt(sum(amp(7000 + j * 60) ** 2 + amp(7000 - j * 60) ** 2 for j in range(1, 5)))
+    imd = 100 * sb / c
+    check(f"S13 SMPTE IMD (60 Hz + 7 kHz, 4:1) at {pk:+.0f} dBFS peak: {S13_WANT[pk]} % +- 20 %", abs(imd / S13_WANT[pk] - 1.0) <= 0.2, f"{imd:.4f} %")
+
+print("--- C. the plug-in as a whole", flush=True)
+K1_LAT = {32000: 65, 44100: 60, 48000: 60, 88200: 49, 96000: 49, 176400: 0, 192000: 0}
+for fs, k in k1.items():
+    lat = int(result(k).get("latency", -1))
+    check(f"K1 {fs / 1000:g} kHz: latency reported {K1_LAT[fs]} samples", lat == K1_LAT[fs], f"{lat}")
+    y, x = out(k)[:, 0], inp(k)[:, 0]
+    n = fs
+    t = np.arange(n) / fs
+    ph = np.angle(np.dot(y[-n:], np.exp(-2j * np.pi * 1000 * t)) / np.dot(x[-n:], np.exp(-2j * np.pi * 1000 * t)))
+    cycles = -ph / (2 * np.pi)
+    expect_cycles = lat * 1000.0 / fs
+    frac = (cycles - expect_cycles + 0.5) % 1.0 - 0.5
+    tau = (expect_cycles + frac) * fs / 1000.0
+    check(f"K1 {fs / 1000:g} kHz: phase delay at 1 kHz - latency in [0, 1) samples", 0.0 <= tau - lat < 1.0, f"{tau - lat:+.3f} samples")
+for fs, k in k1_imp.items():
+    y = out(k)[:, 0]
+    lat = int(result(k).get("latency", -1))
+    pk = int(np.argmax(np.abs(y))) - fs // 2
+    check(f"K1 {fs / 1000:g} kHz: an impulse comes out {lat} samples later", pk == lat, f"peak at {pk}")
+
+y2, x2 = out(k2_exact), inp(k2_exact)
+lat = int(result(k2_exact).get("latency", 0))
+seg = slice(int(1.2 * FS), len(x2))
+delayed = np.zeros_like(x2)
+delayed[lat:] = x2[:len(x2) - lat]
+diff2 = float(np.max(np.abs(y2[seg] - delayed[seg])))
+check("K2 Bypass, after its fade: the output is the input delayed by the latency, sample for sample", diff2 == 0.0, f"largest difference {diff2:.3e}")
+yd = out(k2_dip)[:, 0]
+lat = int(result(k2_dip).get("latency", 0))
+e = envelope_db(yd)
+s0 = int(1.5 * FS) + lat
+before = float(np.median(e[s0 - FS // 4:s0 - FS // 20]))
+after = float(np.median(e[s0 + FS // 4:s0 + FS // 2]))
+dip = min(before, after) - float(np.min(e[s0 - 100:s0 + FS // 10]))
+check("K2 switching Bypass on at 1 kHz -6 dBFS: the level dips at most 0.1 dB below the lower of the two", dip <= 0.1,
+      f"{before:.2f} -> {after:.2f} dB, dip {dip:.3f} dB")
+
+d3 = out(k3_mix0) - out(k3_off)
+r3 = db(np.max(np.abs(d3)) / np.max(np.abs(out(k3_off)))) if np.max(np.abs(d3)) > 0 else -400.0
+check("K3 MIX 0 % = COMPRESS and LIMIT off (difference <= -120 dB)", r3 <= -120.0, f"{r3:.1f} dB")
+y50 = out(k3_lin[50.0])
+y_mix = 0.5 * out(k3_lin[100.0]) + 0.5 * out(k3_lin[0.0])
+r3b = db(np.max(np.abs(y50 - y_mix)) / np.max(np.abs(y50)))
+gr3 = -12.0 - level(out(k3_lin[100.0])[:, 0], FS, 1000)
+check(f"K3 SAT off, GR {gr3:.1f} dB: MIX 50 % = half of 100 % + half of 0 % (difference <= -100 dB)", r3b <= -100.0, f"{r3b:.1f} dB")
+yj = out(k3_jump)[:, 0]
+lat = int(result(k3_jump).get("latency", 0))
+s0 = int(1.5 * FS) + lat
+refj = max(step_max(yj, FS // 2, s0 - 100), step_max(yj, s0 + FS // 4, len(yj)))
+swj = step_max(yj, s0 - 100, s0 + FS // 4)
+check("K3 MIX 100 -> 0 % in one step: largest sample step <= 1.1 x the steady one", swj <= 1.1 * refj, f"{swj:.5f} against {refj:.5f}")
+
+check("K4 16 parameters through a saved state and back (none at its default)", result(k4).get("statemism") == "0" and result(k4).get("nparam") == "16",
+      f"mismatches {result(k4).get('statemism')}, parameters {result(k4).get('nparam')}")
+
+if k5_d is not None:
+    d5 = out(k5_d) - out(k5_f)
+    r5 = db(np.max(np.abs(d5)) / np.max(np.abs(out(k5_f))))
+    check("K5 64-bit processing = 32-bit processing (difference <= -110 dB)", r5 <= -110.0 and result(k5_d).get("double") == "1", f"{r5:.1f} dB")
+for ln in (0, 1):
+    dm = out(k6_mono[ln])[:, 0] - out(k6_stereo[ln])[:, 0]
+    r6 = db(np.max(np.abs(dm)) / np.max(np.abs(out(k6_mono[ln])))) if np.max(np.abs(dm)) > 0 else -400.0
+    check(f"K6 mono track = left channel of the same stereo input (Link {'on' if ln else 'off'}, <= -120 dB)", r6 <= -120.0, f"{r6:.1f} dB")
+
+y7 = out(k7)
+tail_s = float(result(k7).get("tail", 0))
+lat = int(result(k7).get("latency", 0))
+start = FS + lat + int(round(tail_s * FS))
+r7 = db(np.sqrt(np.mean(y7[start:start + FS] ** 2)))
+check(f"K7 {tail_s:g} s (the tail the plug-in reports) after the input stops: output <= -100 dBFS RMS", r7 <= -100.0, f"{r7:.1f} dBFS")
+
+T8 = {("Comp Recovery", "a1"): "Auto 1", ("Comp Recovery", "A1"): "Auto 1", ("Comp Recovery", "auto1"): "Auto 1",
+      ("Comp Recovery", "auto 1"): "Auto 1", ("Comp Recovery", "a2"): "Auto 2", ("Limit Recovery", "Auto 2"): "Auto 2",
+      ("Comp Attack", "fast"): "Fast", ("Limit Attack", "SLOW"): "Slow", ("Limit Level", "-17.4"): "-17.5 dBFS",
+      ("Comp Ratio", "1,5"): "1.5:1", ("Comp Ratio", "4"): "4:1", ("Comp Threshold", "-17.4"): "-18 dBFS",
+      ("Comp Gain", "+6 dB"): "+6 dB", ("Comp Recovery", "1500"): "1500 ms", ("Drive", "+1.5"): "+1.5 dB", ("Drive", "-0"): "0.0 dB",
+      ("Mix", "37.5"): "37.5 %", ("Mix", "150"): "100 %", ("Output", "−3,5"): "-3.5 dB", ("Mix", "abc"): "100 %"}
+bad8 = [f"{n}={g} -> {texts.get((k8, n, g))} (want {w})" for (n, g), w in T8.items() if texts.get((k8, n, g)) != w]
+check(f"K8 typed values ({len(T8)}: a1, auto 1, -17.4, 1,5, the minus sign, text without a number ...)", not bad8, "; ".join(bad8))
+check("K8 every position of every stepped parameter reads back from its own text",
+      result(k8).get("choicemism") == "0" and int(result(k8).get("choicesteps", 0)) == 16 + 5 + 2 + 6 + 11 + 23 + 2 + 6 + 5 * 2,
+      f"mismatches {result(k8).get('choicemism')}, positions {result(k8).get('choicesteps')}")
+check("K9 the editor opens in a host window with audio running and closes", "latency" in result(k9))
+
+xrts = [float(result(k).get("xrt", 0)) for k in k10]
+check("K10 speed (stereo 48 kHz, block 512, GR about 10 dB, limiter, Auto 1, DRIVE +12): best of 3 >= 6 x real time",
+      max(xrts) >= 6.0, " / ".join(f"{v:.1f}" for v in xrts) + " x")
+
+print("ALL OK" if fails == 0 else f"{fails} FAILED", flush=True)
+sys.exit(1 if fails else 0)

@@ -1,0 +1,50 @@
+@echo off
+setlocal
+rem Kohaku VST3 installer: copies the Kohaku.vst3 folder next to this file into C:\Program Files\Common Files\VST3
+set "SRC=%~dp0Kohaku.vst3"
+set "DST=%CommonProgramW6432%\VST3\Kohaku.vst3"
+set "DLL=Contents\x86_64-win\Kohaku.vst3"
+
+if not exist "%SRC%\%DLL%" (
+    echo [FAIL] Kohaku.vst3 folder not found next to this file.
+    goto :end
+)
+
+rem "/elevated" marks the copy of this script that was started with administrator rights below: it goes
+rem straight to the copying. It does not ask again, so a PC where the check cannot succeed gets one prompt, not a chain.
+if /i "%~1"=="/elevated" goto :copy
+
+rem Administrator already? fltmc only runs with administrator rights.
+fltmc >nul 2>&1
+if not errorlevel 1 goto :copy
+
+echo Asking for administrator permission - click "Yes" in the Windows prompt...
+powershell -NoProfile -Command "try { Start-Process -FilePath '%~f0' -ArgumentList '/elevated' -Verb RunAs -Wait -ErrorAction Stop } catch { Write-Host ('  reason: ' + $_.Exception.Message); exit 1 }"
+if errorlevel 1 (
+    echo [FAIL] Administrator permission was not granted. Nothing was installed.
+    goto :end
+)
+goto :verify
+
+:copy
+if exist "%DST%" rmdir /s /q "%DST%" >nul 2>&1
+xcopy "%SRC%" "%DST%\" /e /i /q /y >nul 2>&1
+if /i "%~1"=="/elevated" exit /b
+
+:verify
+rem The installed plug-in file must be this version's, byte for byte. A program that still has Kohaku loaded
+rem keeps the old file locked: then it cannot be replaced and the old one is still there.
+if not exist "%DST%\%DLL%" (
+    echo [FAIL] Not found after install: %DST%
+    goto :end
+)
+fc /b "%SRC%\%DLL%" "%DST%\%DLL%" >nul 2>&1
+if errorlevel 1 (
+    echo [FAIL] The installed Kohaku could not be replaced - it is in use.
+    echo        Close Studio One and any other program that has Kohaku loaded, then run this again.
+    goto :end
+)
+echo [OK] Installed: %DST%
+echo Start or restart Studio One. Look for Kohaku ^(vendor: Osamuyuu^).
+:end
+if /i not "%~1"=="/nopause" pause

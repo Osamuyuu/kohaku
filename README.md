@@ -1,0 +1,150 @@
+# Kohaku — diode bridge compressor / limiter with transformer and class A colour (VST3 / AU)
+
+![Kohaku](docs/screenshot.png)
+![Kohaku, Dark theme](docs/screenshot_dark.png)
+
+**Kohaku** (琥珀, amber) is a feedback compressor and limiter built around a diode bridge gain cell, with an
+input transformer in front of it and an output transformer behind a class A line amplifier. The bridge adds
+mostly 3rd harmonic, more the harder it compresses and the louder the signal; the transformers saturate at the
+low end, more at higher levels and lower frequencies; the class A stage adds mostly 2nd harmonic. DRIVE sets how
+hard the transformers and the amplifier are pushed, SAT switches all of the harmonics off. Kohaku takes after
+vintage console compressors of this kind; Kohaku is not a copy of any of them.
+
+- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
+- Built with [JUCE](https://juce.com) 9 · 4x oversampling at 44.1 / 48 kHz, latency 60 samples (host-compensated) ·
+  mono and stereo · 32- and 64-bit processing
+
+## 다운로드 / Download
+
+**macOS** — 터미널(Terminal)에 아래 한 줄을 붙여 넣고 Enter → DAW 재시작. 관리자 암호 필요 없음.
+
+```
+curl -fsSL https://raw.githubusercontent.com/Osamuyuu/kohaku/main/install-mac.sh | bash
+```
+
+The one-liner (`install-mac.sh`) downloads `Kohaku-mac.zip` from the latest release with `curl`, copies both
+plug-ins into `~/Library/Audio/Plug-Ins` (replacing an earlier copy) and removes macOS's quarantine flag from
+them; `install.command` in the zip does the same. The build is not notarized: if macOS refuses to open a copy
+put in place some other way, allow it in System Settings → Privacy & Security → *Open Anyway*.
+
+제거 / Remove:
+
+```
+rm -rf ~/Library/Audio/Plug-Ins/VST3/Kohaku.vst3 ~/Library/Audio/Plug-Ins/Components/Kohaku.component
+```
+
+**Windows** — [Releases](../../releases)에서 `Kohaku-windows.zip` → 압축 해제 → `설치.bat` 더블클릭 → 관리자 승인 → DAW 재시작
+(`C:\Program Files\Common Files\VST3`). 제거는 `제거.bat`. Close the DAW first: a plug-in file that is in use cannot
+be replaced, and the installer says so.
+
+## 기능 / Features
+
+| | |
+|---|---|
+| COMPRESS IN | compressor on / off (on). Off, the transformers and the amplifier still colour the sound |
+| THRESHOLD | −42 … −12 dBFS in 2 dB steps (−18 dBFS) |
+| RATIO | 1.5:1, 2:1, 3:1, 4:1, 6:1 (2:1); a soft knee: the ratio is reached 5 dB over the threshold |
+| ATTACK | FAST about 3 ms, SLOW about 6 ms (SLOW); SLOW hears less below 100 Hz |
+| RECOVERY | 100 / 400 / 800 / 1500 ms, A1, A2 (A1). A1: about 0.1 s after a short peak, about 2 s after a long stretch of reduction; A2: 0.05 s / 5 s |
+| GAIN | make-up 0 … +20 dB in 2 dB steps (0 dB), only while COMPRESS is in |
+| LIMIT IN | limiter on / off (off) |
+| LEVEL | −18 … −7 dBFS in 0.5 dB steps (−7 dBFS); the limiter hears the signal after GAIN |
+| ATTACK (limiter) | FAST about 2 ms, SLOW about 4 ms (FAST) |
+| RECOVERY (limiter) | 50 / 100 / 200 / 800 ms, A1, A2 (A1) |
+| LINK | both channels reduced by the same amount (on) |
+| DRIVE | −12 … +18 dB (0 dB): how hard the transformers and the class A stage are pushed. The level stays where it is |
+| SAT | the harmonics of transformers, amplifier and bridge on / off (on). Off, compression and frequency response stay |
+| MIX | compressed / uncompressed 0–100 % (100 %), parallel compression |
+| OUTPUT | −12 … +12 dB (0 dB) |
+| IN | lever down = bypass (the host's bypass), latency-compensated |
+| Meters, lamps | gain reduction (one needle, or one per channel with LINK off) and output VU (0 VU = −18 dBFS); COMPRESS, LIMIT, HEAT (the added harmonics) and OVER (the output reached 0 dBFS) lamps |
+| A / B | two sets of settings, *Copy to B / A*; both saved with the project |
+| Undo / Redo | one step (up to 100) per knob move, click, typed value, lever and A / B switch, undoable the moment it ends; moves of one control less than 0.4 s apart are one step. Bypass and automation played by the host are not recorded |
+| Hint bar | a line of help (Korean) for whatever the mouse is over; over a meter, its reading |
+| Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer |
+
+Stepped knobs: click a number or a dot, drag up or to the right, mouse wheel (one position per notch), double-click
+the cap = default. DRIVE, MIX, OUTPUT: drag, wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fine. The
+value under a knob: double-click to type (Enter = apply, Esc = cancel; text without a value changes nothing;
+RECOVERY also takes `a1`, `auto 2` and the like). No presets.
+
+## How it works
+
+1. **Levels.** A sine whose peak reaches full scale is taken as +22 dBu, so −18 dBFS = +4 dBu = 0 VU. The
+   THRESHOLD and LEVEL scales are in dBFS (a sine's peak); add 22 for dBu.
+2. **Input.** 2 Hz DC blocking filter, then the input transformer (at the host's sample rate): a 4 Hz high-pass
+   source with a non-linear magnetising branch and three hysteresis elements. Its saturation grows with level and
+   towards low frequencies (the whole plug-in with COMPRESS out, DRIVE 0: 50 Hz at 0 dBFS 0.22 % THD, 20 Hz at
+   0 dBFS 3.3 %, 1 kHz at 0 dBFS 0.09 %, measured).
+3. **Oversampling.** Up to 176.4 kHz or more (4x at 44.1 / 48 kHz, 2x at 88.2 / 96 kHz, none at 176.4 / 192 kHz),
+   JUCE's half-band FIR filters; the latency they leave is topped up to a whole sample with a plain delay and
+   reported to the host.
+4. **Diode bridge.** The gain cell sets the gain from the control voltage and adds the bridge's own distortion,
+   which follows from the shape of the diodes: mostly 3rd harmonic, about (1 − G) A² / 12 of the signal (G = the
+   gain, A = the output level in the bridge's units), so none without gain reduction and more the harder and
+   louder it works; a little 2nd harmonic for the diodes' mismatch.
+5. **Side chains.** Both are fed back: the compressor hears the bridge's output, the limiter the output after
+   GAIN. Peak detection, a soft knee for the compressor (the ratio from 5 dB over the threshold), 300:1 for the
+   limiter. Two capacitors per section: fixed recovery times, or A1 / A2, where the recovery is quick after a
+   short peak and slow after a long stretch of reduction. The larger of the two sections controls the bridge.
+6. **Class A stage.** Asymmetric soft limit, the negative side first: mostly 2nd harmonic (1 kHz at 0 dBFS:
+   2nd −62 dBc, 3rd −69 dBc).
+7. **Output.** 50 kHz pole, back down to the host's rate, 2 Hz DC blocking filter, output transformer, OUTPUT.
+   MIX blends the compressed signal with the bridge's input before the class A stage, so the colour of the
+   amplifier and the output transformer stays whatever MIX is. Bypass cross-fades (20 ms) to the input delayed by
+   the latency.
+
+DRIVE moves the knees of both transformers and of the class A stage together (it divides them by the DRIVE gain),
+so it changes the harmonics, not the level. The 50 kHz pole (Q 0.7) delays low frequencies by about 4.5 µs
+(1 / (Q · 2π · 50 kHz)) and the high-passes advance them a little, which a whole-sample latency cannot report: at
+1 kHz the output lags the reported latency by 0.06 sample at 48 kHz, 0.25 sample at 192 kHz (measured).
+
+## Things to know
+
+- **The limiter is not a brickwall.** Its attack is about 2 ms (FAST) / 4 ms (SLOW): the start of a sudden loud
+  sound passes before it acts, so the output can go over LEVEL, and over 0 dBFS. To use it as an output ceiling,
+  keep MIX at 100 % (MIX blends in signal the limiter has not seen).
+- **GAIN works only while COMPRESS is in**, as on the hardware of this kind; with COMPRESS out its knob is shown dim.
+- **The bridge's distortion grows with the gain reduction and with the level.** Measured with the defaults
+  (THRESHOLD −18 dBFS, 2:1): 1 kHz at −18 dBFS (no reduction) 0.004 % THD; at −6 dBFS (about 4.5 dB of reduction)
+  1.0 %; at 0 dBFS (about 7 dB) 3.0 %, mostly 3rd harmonic. SAT off takes the harmonics out and leaves the
+  compression as it is.
+- **Fast recovery on low notes ripples.** A peak detector with a short recovery follows the waveform of a low note
+  and distorts it: 50 Hz at −12 dBFS, THRESHOLD −30, 4:1, FAST, RECOVERY 100 ms, SAT off: 3.0 % THD; the limiter at
+  LEVEL −18, 50 ms: 3.3 %. Longer recovery, A1 / A2 or SLOW attack lessen it.
+- **High DRIVE with loud high notes aliases a little.** A 0 dBFS sine at 48 kHz: non-harmonic products 115 dB under
+  it at 5 kHz with DRIVE +12, 76 dB under it at 10 kHz with DRIVE +12, 40 dB at 15 kHz with DRIVE +18.
+- **MIX 0 % is not the dry signal.** It is the input transformer's output without compression, and the class A
+  stage and the output transformer still colour it. For the untouched input use the IN lever (bypass).
+
+`tests/check_kohaku.py` measures the built plug-in in a host (`KohakuHost`): the static curve, the knee, the
+ratios, the limiter, attack and recovery times, automatic recovery, stereo link, make-up gain, switching every
+control while audio runs without clicks, NaN / Inf input, block sizes, host reset, sample rates; frequency
+response, class A and transformer harmonics against level, frequency and DRIVE, aliasing, SAT and DRIVE switching,
+infrasonic content, denormals, intermodulation; latency, bypass, MIX, state, 64-bit, mono, tail, parameter texts,
+the editor, speed. `tools/KohakuDspCheck` checks the signal processing on its own (the bridge solver against
+bisection, the bridge's harmonics against the formula, the transformer's integration, the class A curve).
+`tools/KohakuUiShot` opens the real editor without a window and checks sizes, lettering (nothing squeezed,
+overlapping or cut off, also with a 12 % wider font), the knobs, levers, lamps, meters, hints, themes and scales,
+Undo / Redo, A / B and the host's reset(). CI runs all of it on macOS (VST3 and AU, plus `auval`) and Windows
+(VST3), and the name check (`tests/name_check.sh`) on every file and commit message. Through the Audio Unit the
+64-bit renders run in 32-bit (JUCE 9.0.6's Audio Unit hosting, which `KohakuHost` uses, has no 64-bit
+processing: read in its sources).
+
+## Build
+
+Requirements: CMake ≥ 3.22, a C++17 compiler (Visual Studio 2019+ / Xcode 12.4+). JUCE 9.0.6 is fetched
+automatically (or put a JUCE checkout in `./JUCE`, or pass `-DKOHAKU_JUCE_DIR=/path/to/JUCE`).
+
+```
+cmake -S . -B build                    # macOS: add -G Xcode
+cmake --build build --config Release
+```
+
+Artefacts: `build/Kohaku_artefacts/Release/VST3/Kohaku.vst3` (and `AU/Kohaku.component` on macOS).
+
+## License
+
+AGPL-3.0 (see [LICENSE](LICENSE)). Kohaku uses the JUCE framework under its AGPLv3 option; if you
+distribute a closed-source build you need a commercial JUCE licence instead.
+VST is a registered trademark of Steinberg Media Technologies GmbH.

@@ -1,0 +1,45 @@
+name: verify-mac-install
+
+# Runs the documented one-line macOS install on a clean Mac and checks the result:
+# plug-ins in place, no quarantine flag (so Gatekeeper will not block them), signatures valid, auval passes.
+on:
+  push:
+    branches: [ main ]
+    paths: [ 'install-mac.sh', '.github/workflows/verify-mac-install.yml' ]
+  release:
+    types: [ published ]
+  workflow_dispatch:
+  workflow_call:   # from build.yml, right after it has published a release
+    inputs:
+      after_release:
+        type: boolean
+        default: false
+
+jobs:
+  install:
+    # skipped for the very first push of the repository (there is no release to install yet)
+    # (called from build.yml the event is still the tag push, whose "before" is all zeros as well)
+    if: inputs.after_release || github.event_name != 'push' || github.event.before != '0000000000000000000000000000000000000000'
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: One-line install (same script as in the README)
+        run: bash install-mac.sh
+
+      - name: Check installed plug-ins
+        run: |
+          set -e
+          V="$HOME/Library/Audio/Plug-Ins/VST3/Kohaku.vst3"
+          A="$HOME/Library/Audio/Plug-Ins/Components/Kohaku.component"
+          test -f "$V/Contents/MacOS/Kohaku" && test -f "$A/Contents/MacOS/Kohaku"
+          if xattr -r "$V" "$A" | grep -q com.apple.quarantine; then echo "quarantine flag present"; exit 1; fi
+          echo "no quarantine flag"
+          codesign --verify --deep --strict "$V" && codesign --verify --deep --strict "$A" && echo "signatures valid"
+          lipo -info "$V/Contents/MacOS/Kohaku"
+
+      - name: auval
+        run: |
+          sleep 2
+          auval -v aufx Khk1 Rply

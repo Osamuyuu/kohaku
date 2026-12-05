@@ -1,0 +1,207 @@
+#pragma once
+
+#include <functional>
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include "Faceplate.h"
+
+namespace kohaku
+{
+
+/** Repaints a moving part of the panel and counts it (the UI test checks that nothing is redrawn at rest). */
+void redraw (juce::Component&);
+int getRedrawCount() noexcept;
+
+//==============================================================================
+/** A knob with detents: THRESHOLD, RATIO, RECOVERY, GAIN, LEVEL. Click a number or a dot = that position; drag
+    up or right = more (one position per few pixels); wheel = one position per notch; double-click the cap = the
+    default. The numbers by it are engraved on the panel; this draws the cap and the dots. */
+class SteppedKnob : public juce::Component
+{
+public:
+    SteppedKnob (juce::AudioProcessorValueTreeState&, int knob);
+    ~SteppedKnob() override;
+
+    void paint (juce::Graphics&) override;
+    bool hitTest (int x, int y) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+
+    void tick (float dtSeconds);
+    void setAnimationForTesting (bool shouldAnimate);
+
+    int getIndex() const noexcept { return index; }
+    int getNumPositions() const noexcept { return n; }
+    int getKnob() const noexcept { return knob; }
+    float getShownAngleDeg() const noexcept { return shownDeg; }
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    /** In this component's coordinates. */
+    juce::Point<float> capCentre() const;
+    juce::Point<float> labelCentre (int k) const;
+    juce::Point<float> dotCentre (int position) const;
+    /** Logical pixels of drag per position: 160 / (n - 1), at least 12, at most 24. */
+    static float pixelsPerStep (int numPositions) noexcept;
+    /** Where this knob goes in the view: around all of its click areas. */
+    static juce::Rectangle<int> boundsFor (int knob);
+
+    std::function<void()> onEdited;       // after every edit that ended (the editor updates Undo / Redo at once)
+
+    static constexpr float kSmoothWheelStep = 0.25f;
+
+private:
+    enum class Hit { none, cap, label, dot };
+    Hit hitAt (juce::Point<float>, int& which) const;
+    void setIndexAsCompleteGesture (int);
+    void shown (float value);
+
+    juce::RangedAudioParameter* param = nullptr;
+    int knob = 0, n = 2, index = 0, downIndex = 0;
+    float shownDeg = 0.0f, speedDegPerS = 0.0f;
+    bool animate = true, moved = false, gestureOpen = false;
+    float wheelSum = 0.0f;
+    juce::ParameterAttachment attachment;
+};
+
+//==============================================================================
+/** DRIVE, MIX, OUTPUT: an amber cap that turns 270 degrees. Drag, wheel, Ctrl / Cmd + drag = fine, double-click =
+    the default. The scale is engraved on the panel. */
+class ContinuousKnob : public juce::Slider
+{
+public:
+    ContinuousKnob (juce::AudioProcessorValueTreeState&, int knob);
+    ~ContinuousKnob() override;
+
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
+    float getPointerAngle();
+    static juce::Rectangle<int> boundsFor (int knob);
+
+    std::function<void()> onEdited;
+
+private:
+    juce::RangedAudioParameter* param = nullptr;
+    bool dragging = false;
+    std::unique_ptr<juce::SliderParameterAttachment> attachment;
+};
+
+//==============================================================================
+/** The value under a knob; double-click to type one (Enter = apply, Esc = cancel). Text with no value in it
+    changes nothing. */
+class ValueWell : public juce::Label
+{
+public:
+    ValueWell (juce::AudioProcessorValueTreeState&, const juce::String& paramID);
+    void paint (juce::Graphics&) override;
+    void applyThemeColours();
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    void refresh();
+
+    std::function<void()> onEdited;
+
+private:
+    juce::RangedAudioParameter* param = nullptr;
+    juce::ParameterAttachment attachment;
+};
+
+//==============================================================================
+/** A bat-handle lever: IN, ATTACK (FAST up / SLOW down), LINK, the master IN (up = in circuit = Bypass off), SAT.
+    A click (released over it) flips it; on an ATTACK lever a click on FAST or SLOW goes to that side. */
+class Lever : public juce::Component
+{
+public:
+    Lever (juce::AudioProcessorValueTreeState&, int lever);
+    ~Lever() override = default;
+
+    void paint (juce::Graphics&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+    bool isUp() const noexcept { return up; }
+    int getLever() const noexcept { return lever; }
+    juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    /** Shown greyed, its lamp off (LINK on a mono track); it still works. */
+    void setInactive (bool);
+    bool isInactive() const noexcept { return inactive; }
+    /** In this component's coordinates. */
+    juce::Point<float> leverCentre() const;
+    juce::Point<float> labelCentre (bool fast) const;
+    static juce::Rectangle<int> boundsFor (int lever);
+
+    std::function<void()> onEdited;
+
+private:
+    void shown (float value);
+
+    juce::RangedAudioParameter* param = nullptr;
+    int lever = 0;
+    bool up = true, inactive = false;
+    juce::ParameterAttachment attachment;
+};
+
+//==============================================================================
+/** A status lamp: COMPRESS, LIMIT, HEAT, OVER. Rises in 30 ms, falls in 400 ms. */
+class Lamp : public juce::Component
+{
+public:
+    Lamp (float radius, int colourIndex);   // colour: 0 = lampOn, 1 = heat, 2 = red
+    void paint (juce::Graphics&) override;
+    bool hitTest (int x, int y) override;    // the lens and its rim (the glow around it is not a target)
+    float getLensRadius() const noexcept { return radius + 2.0f; }
+    void setTarget (float t) noexcept { target = juce::jlimit (0.0f, 1.0f, t); }
+    void tick (float dtSeconds);
+    float getBrightness() const noexcept { return brightness; }
+    float getTarget() const noexcept { return target; }
+    void setBrightnessForTesting (float b) { brightness = target = b; repaint(); }
+
+    /** Section lamps: dark below 0.3 dB, then from a glow (0.25) to full at 6 dB. */
+    static float sectionTarget (float grDb) noexcept;
+    /** HEAT: from -60 dB (dark) to -20 dB (full). */
+    static float heatTarget (float heatDb) noexcept;
+
+private:
+    float radius = 6.0f, brightness = 0.0f, target = 0.0f;
+    int colourIndex = 0;
+};
+
+//==============================================================================
+/** The needles of a meter (the face is engraved on the panel). Second order needle: overshoots 1.5 %, the VU
+    reaches 99 % in 300 ms, the gain reduction needle in 100 ms. */
+class NeedleMeter : public juce::Component
+{
+public:
+    explicit NeedleMeter (bool gainReduction);
+    void paint (juce::Graphics&) override;
+
+    /** Targets as proportions of the scale; two = the gain reduction meter with one needle per channel. */
+    void setTargets (float u0, float u1, bool two);
+    void tick (float dtSeconds);
+    void snapForTesting();
+
+    float getNeedle (int k) const noexcept { return x[k]; }
+    float getAngleDeg (int k) const noexcept;
+    bool hasTwoNeedles() const noexcept { return twoNeedles; }
+    bool isGainReduction() const noexcept { return gr; }
+
+    static constexpr float kZeta = 0.8007f, kOmegaVu = 13.126f, kOmegaGr = 39.377f;
+
+private:
+    bool gr = true, twoNeedles = false;
+    float x[2] {}, v[2] {}, u[2] {};
+    float shownDeg[2] { -50.0f, -50.0f };
+};
+
+/** Settings (gear) button: theme and UI scale. */
+class GearButton : public juce::Button
+{
+public:
+    GearButton() : juce::Button ("Settings") {}
+    void paintButton (juce::Graphics&, bool isMouseOver, bool isButtonDown) override;
+};
+
+} // namespace kohaku

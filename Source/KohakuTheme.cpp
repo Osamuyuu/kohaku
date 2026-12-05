@@ -1,0 +1,255 @@
+#include "KohakuTheme.h"
+
+#include <atomic>
+
+namespace kohaku
+{
+
+namespace
+{
+    std::atomic<int> gTheme { (int) ThemeId::Sakura };
+
+    juce::File& settingsFileOverride()
+    {
+        static juce::File f;
+        return f;
+    }
+
+    juce::PropertiesFile::Options settingsOptions()
+    {
+        juce::PropertiesFile::Options o;
+        o.applicationName = "Kohaku";
+        o.filenameSuffix = ".settings";
+        o.folderName = "Kohaku";
+        o.osxLibrarySubFolder = "Application Support";
+        o.storageFormat = juce::PropertiesFile::storeAsXML;
+        o.millisecondsBeforeSaving = -1;   // saved explicitly
+        return o;
+    }
+
+    juce::Colour c (juce::uint32 argb) { return juce::Colour (argb); }
+
+    // Pink enamel panel with amber knobs (the default).
+    Palette makeSakura()
+    {
+        Palette p;
+        p.light = true;
+        p.plateTop = c (0xfff3dde2);
+        p.plateBottom = c (0xffebcdd5);
+        p.ear = c (0xffe6c4cd);
+        p.ink = c (0xff5a2e3f);
+        p.inkDim = c (0xff74475a);
+        p.engraveHi = juce::Colours::white.withAlpha (0.55f);
+        p.engraveDy = 0.8f;
+        p.capHi = c (0xfff6c978);
+        p.cap = c (0xffd08a2e);
+        p.capLo = c (0xff8a4b12);
+        p.capEdge = c (0xff5c300c);
+        p.pointer = c (0xfffff4e0);
+        p.pointerEdge = c (0xff4a2a10);
+        p.lampOff = c (0xff7a4a55);
+        p.lampOn = c (0xffffa63d);
+        p.lampHeatOn = c (0xffff8a2a);
+        p.lampRedOn = c (0xffff4f5e);
+        p.meterFaceHi = c (0xfffff7e6);
+        p.meterFaceLo = c (0xfff4dfb8);
+        p.meterInk = c (0xff3b2a20);
+        p.needle = c (0xff2a1a12);
+        p.needle2 = c (0xffc0304e);
+        p.meterRed = c (0xffc0304e);
+        p.bezel = c (0xff3a2a30);
+        p.wellBg = c (0xfffffdfb);
+        p.wellText = c (0xff5a2e3f);
+        p.wellLine = c (0xffd9b3bf);
+        p.screwHi = c (0xfff2eeea);
+        p.screwLo = c (0xffa9a39c);
+        p.screwSlot = c (0xff5e5650);
+        p.bar = c (0xfffbe4ec);
+        p.barText = c (0xff5a3947);
+        p.buttonOn = c (0xfff8c6d6);
+        p.buttonOnText = c (0xff6a2843);
+        p.popupBg = c (0xfffff7fa);
+        p.popupText = c (0xff5a3947);
+        p.popupHeader = c (0xff7f5767);
+        p.popupHighlight = c (0xfff9d6e2);
+        p.popupHighlightText = c (0xff4a2633);
+        p.editorBg = c (0xffffffff);
+        p.accent = c (0xffec85a6);
+        p.blossom = c (0xffe889a8);
+        p.blossomEye = c (0xffc54a78);
+        p.amberHi = c (0xffffd27a);
+        p.amberLo = c (0xffb8651a);
+        p.crinkle = false;
+        return p;
+    }
+
+    // Black wrinkle paint with amber knobs.
+    Palette makeDark()
+    {
+        Palette p;
+        p.light = false;
+        p.plateTop = c (0xff1e1c1a);
+        p.plateBottom = c (0xff151413);
+        p.ear = c (0xff0f0f10);
+        p.ink = c (0xffeadfc6);
+        p.inkDim = c (0xffb0a58f);
+        p.engraveHi = juce::Colours::black.withAlpha (0.6f);
+        p.engraveDy = -0.8f;
+        p.capHi = c (0xfff8cf7e);
+        p.cap = c (0xffd38f2f);
+        p.capLo = c (0xff7e430e);
+        p.capEdge = c (0xff2a1606);
+        p.pointer = c (0xfffff4e0);
+        p.pointerEdge = c (0xff3a2008);
+        p.lampOff = c (0xff4a3a22);
+        p.lampOn = c (0xfff2a93b);
+        p.lampHeatOn = c (0xffff8a2a);
+        p.lampRedOn = c (0xffff4f4f);
+        p.meterFaceHi = c (0xfff6dfa6);
+        p.meterFaceLo = c (0xffe3bd72);
+        p.meterInk = c (0xff2a2016);
+        p.needle = c (0xff1a120c);
+        p.needle2 = c (0xffa8231b);
+        p.meterRed = c (0xffb3261e);
+        p.bezel = c (0xff050608);
+        p.wellBg = c (0xff0e1014);
+        p.wellText = c (0xfff2a93b);
+        p.wellLine = c (0xff2a2f3a);
+        p.screwHi = c (0xff9a9da4);
+        p.screwLo = c (0xff4a4d54);
+        p.screwSlot = c (0xff15171b);
+        p.bar = c (0xff10131b);
+        p.barText = c (0xffc9ced8);
+        p.buttonOn = c (0xff2f6f4a);
+        p.buttonOnText = juce::Colours::white;
+        p.popupBg = c (0xff151924);
+        p.popupText = c (0xffc9ced8);
+        p.popupHeader = c (0xff8b93a3);
+        p.popupHighlight = c (0xff2a3040);
+        p.popupHighlightText = juce::Colours::white;
+        p.editorBg = c (0xff151924);
+        p.accent = c (0xfff2a93b);
+        p.blossom = juce::Colours::transparentBlack;
+        p.blossomEye = juce::Colours::transparentBlack;
+        p.amberHi = c (0xffffd27a);
+        p.amberLo = c (0xffa8560f);
+        p.crinkle = true;
+        return p;
+    }
+}
+
+const Palette& paletteFor (ThemeId id) noexcept
+{
+    static const Palette sakura = makeSakura();
+    static const Palette dark = makeDark();
+    return id == ThemeId::Dark ? dark : sakura;
+}
+
+const char* themeName (ThemeId id) noexcept
+{
+    return id == ThemeId::Dark ? "Dark" : "Sakura";
+}
+
+ThemeId currentTheme() noexcept
+{
+    return gTheme.load() == (int) ThemeId::Dark ? ThemeId::Dark : ThemeId::Sakura;
+}
+
+const Palette& pal() noexcept
+{
+    return paletteFor (currentTheme());
+}
+
+//==============================================================================
+juce::File ThemeManager::getSettingsFile()
+{
+    if (settingsFileOverride() != juce::File())
+        return settingsFileOverride();
+    return settingsOptions().getDefaultFile();
+}
+
+void ThemeManager::setSettingsFileForTesting (const juce::File& f)
+{
+    settingsFileOverride() = f;
+}
+
+ThemeId ThemeManager::loadSaved()
+{
+    const auto file = getSettingsFile();
+    if (! file.existsAsFile())
+        return ThemeId::Sakura;
+    juce::PropertiesFile props (file, settingsOptions());
+    return props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
+}
+
+float ThemeManager::loadSavedScale()
+{
+    const auto file = getSettingsFile();
+    if (! file.existsAsFile())
+        return 1.0f;
+    juce::PropertiesFile props (file, settingsOptions());
+    const float s = (float) props.getDoubleValue ("scale", 1.0);
+    for (float k : kScales)
+        if (std::abs (s - k) < 0.01f)
+            return k;
+    return 1.0f;      // anything else (a damaged file) is 100 %
+}
+
+ThemeManager::ThemeManager()
+{
+    gTheme = (int) loadSaved();
+    scale = loadSavedScale();
+    noteFile();
+}
+
+void ThemeManager::noteFile()
+{
+    const auto file = getSettingsFile();
+    fileTime = file.getLastModificationTime().toMilliseconds();
+    fileSize = file.existsAsFile() ? file.getSize() : -1;
+}
+
+void ThemeManager::syncWithFile()
+{
+    const auto file = getSettingsFile();
+    const auto t = file.getLastModificationTime().toMilliseconds();
+    const auto size = file.existsAsFile() ? file.getSize() : -1;
+    if (t == fileTime && size == fileSize)
+        return;
+    fileTime = t;
+    fileSize = size;
+    const auto saved = loadSaved();
+    const auto savedScale = loadSavedScale();
+    if (saved != currentTheme() || std::abs (savedScale - scale) > 1.0e-4f)
+    {
+        gTheme = (int) saved;
+        scale = savedScale;
+        sendSynchronousChangeMessage();
+    }
+}
+
+void ThemeManager::setScale (float s)
+{
+    scale = juce::jlimit (0.75f, 2.0f, s);
+    {
+        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+        props.setValue ("scale", (double) scale);
+        props.saveIfNeeded();
+    }
+    noteFile();
+    sendSynchronousChangeMessage();
+}
+
+void ThemeManager::setTheme (ThemeId id)
+{
+    gTheme = (int) id;
+    {
+        juce::PropertiesFile props (getSettingsFile(), settingsOptions());
+        props.setValue ("theme", themeName (id));
+        props.saveIfNeeded();
+    }
+    noteFile();
+    sendSynchronousChangeMessage();
+}
+
+} // namespace kohaku
