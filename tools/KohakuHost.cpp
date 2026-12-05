@@ -387,7 +387,7 @@ int main (int argc, char* argv[])
    #if JUCE_WINDOWS
     for (const auto& s : kohakuHostArguments())
         args.add (String::fromUTF8 (s.c_str()));
-    ignoreUnused (argv);
+    ignoreUnused (argc, argv);
    #else
     for (int i = 0; i < argc; ++i)
         args.add (String::fromUTF8 (argv[i]));
