@@ -1034,6 +1034,23 @@ int main (int argc, char* argv[])
             }
         }
         check1 ("U5 IN up = processing", view->levers[kBypassLever]->isUp() == (get (pid::bypass) < 0.5f));
+        check1 ("U5 stereo: LINK active, its lamp lit", ! view->levers[kLinkLever]->isInactive() && view->levers[kLinkLever]->isLampLit());
+        // on a mono track LINK has nothing to link: shown greyed, lamp off, its hint says so; the parameter keeps its value
+        {
+            auto pm = std::make_unique<KohakuAudioProcessor>();
+            pm->setPlayConfigDetails (1, 1, sr, block);
+            pm->prepareToPlay (sr, block);
+            std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+            auto& vm = dynamic_cast<KohakuAudioProcessorEditor*> (em.get())->getView();
+            vm.useManualClockForTesting();
+            vm.tick (1000.0);
+            auto& link = *vm.levers[kLinkLever];
+            check1 ("U5 mono: LINK greyed (alpha " + String (link.getAlpha(), 2) + "), lamp off", link.isInactive() && link.getAlpha() < 0.5f && ! link.isLampLit());
+            checkText ("U5 mono: LINK hint", vm.hintFor (&link), ko (u8"LINK — 모노 트랙에서는 쓰이지 않습니다"));
+            auto* lp = pm->apvts.getParameter (pid::link);
+            check ("U5 mono: the Link parameter keeps its value", lp->getValue(), 1.0f, 0.0f);
+            pm->editorBeingDeleted (em.get());
+        }
         setP (pid::compIn, 0.0f);
         tickView (16.7);
         check ("U5 COMPRESS off: GAIN knob dimmed", view->stepped[kGainKnob]->getAlpha(), 0.45f, 0.001f);

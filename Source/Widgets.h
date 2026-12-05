@@ -128,6 +128,8 @@ public:
     /** Shown greyed, its lamp off (LINK on a mono track); it still works. */
     void setInactive (bool);
     bool isInactive() const noexcept { return inactive; }
+    /** The lamp beside an on / off lever: lit while the lever is up and active. */
+    bool isLampLit() const noexcept { return ! leverSpec (lever).twoWay && up && ! inactive; }
     /** In this component's coordinates. */
     juce::Point<float> leverCentre() const;
     juce::Point<float> labelCentre (bool fast) const;

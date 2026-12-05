@@ -474,7 +474,7 @@ void Lever::paint (juce::Graphics& g)
     }
     else
     {
-        drawLamp (g, p, s.lamp - getPosition().toFloat(), geo::kLampR, up && ! inactive ? 1.0f : 0.0f, p.lampOn);
+        drawLamp (g, p, s.lamp - getPosition().toFloat(), geo::kLampR, isLampLit() ? 1.0f : 0.0f, p.lampOn);
     }
 }
 
