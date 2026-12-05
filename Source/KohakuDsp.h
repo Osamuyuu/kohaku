@@ -73,6 +73,11 @@ constexpr double kBridgeBeta = 0.01;                  // diode mismatch: even ha
 constexpr double kBridgeKb = 1.888388117691251;       // digital -> bridge units: A0 * 10^(22/20)
 constexpr double kBridgeMinCvDb = 1.0e-4;             // below this much gain reduction the bridge is taken as linear
 
+// The line amplifier's bandwidth: a 50 kHz pole at the internal rate. Under 13.9 kHz the host rate times 8 would put
+// it at or over 0.45 x the internal rate (over the Nyquist frequency under 12.5 kHz, where the filter cannot be
+// stable): there it is held at 0.45 x the internal rate, still far over the host's band.
+constexpr double kHfPoleHz = 50000.0, kHfPoleQ = 0.7, kHfPoleMaxOfRate = 0.45;
+
 // Smoothing
 constexpr double kRampSeconds = 0.020;
 constexpr double kDriveRampSeconds = 0.030;
@@ -272,6 +277,7 @@ public:
 private:
     void stepSection (Section&, double D, double ka, bool autoRec, double k1, double k2, double ks) noexcept;
     void updateCoefficients() noexcept;
+    double nextMakeUp (int c, double compGrNow) noexcept;
 
     double fs = 48000.0, fsI = 192000.0;
     int factor = 4, nCh = 2, maxBlock = 512;
@@ -291,7 +297,22 @@ private:
     ClassAStage classA[kMaxChannels];
     Biquad hfPole[kMaxChannels];
     double cPrev[kMaxChannels] {}, lPrev[kMaxChannels] {};
-    Ramp makeup, mix, linkRamp;
+    Ramp mix, linkRamp;
+
+    /** The make-up gain of one channel. It follows GAIN with a 20 ms ramp; while COMPRESS IN switches it moves with
+        the compressor's gain reduction instead (see nextMakeUp). */
+    struct MakeUp
+    {
+        Ramp ramp;                             // towards GAIN (or 1 with COMPRESS out), linear in gain
+        double gain = 1.0;                     // applied
+        double outDb = 0.0;                    // COMPRESS IN switched out: what is left of the make-up (dB)
+        double startDb = 0.0, startGr = 0.0;   // COMPRESS IN switched in: the make-up and the reduction (dB) then
+        bool comingIn = false;
+    };
+    MakeUp makeUp[kMaxChannels];
+    bool makeUpIn = true;                      // COMPRESS IN as the make-up last saw it
+    double makeUpTargetDb = 0.0;
+    double compGr[kMaxChannels] {};            // the compressor section's reduction as applied (linked), dB, last sample
     std::vector<double> delayLine[kMaxChannels];
     int delayLen = 0, delayPos = 0;
 

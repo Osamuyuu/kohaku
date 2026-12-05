@@ -330,12 +330,17 @@ c11_off = render("c11_off", sine(FS, 1000, 3.0, -40.0), FS, comp_only(compIn=0, 
 c11_lim = {g: render(f"c11l_{g}", sine(FS, 1000, 3.0, -16.0), FS, comp_only(thresh=15, gain=g, limIn=1, level=0, lrec=0))
            for g in (0, 2)}
 
-# C12 switching without clicks: 100 Hz -12 dBFS (L) / -18 dBFS (R), T -30, 2:1; one control switched at t = 2 s
+# C12 switching without clicks: 100 Hz -12 dBFS (L) / -18 dBFS (R), T -30, 2:1; one control switched at t = 2 s.
+# (The compressor brings L to about -18 dBFS, where the limiter at LEVEL -18 changes nothing: its reduction stays
+#  under the compressor's. The limiter cases add GAIN +6 so that it is at work, and each must change the output,
+#  or it would test nothing.)
 base12 = dict(thresh=6, ratio=1, crec=A1)
 c12_sig = np.stack([sine(FS, 100, 3.0, -12.0), sine(FS, 100, 3.0, -18.0)], 1)
 c12_cases = [
     ("Comp In on -> off", dict(), "compIn", 0),
-    ("Limit In off -> on (LEVEL -18)", dict(level=0), "limIn", 1),
+    ("Comp In on -> off, GAIN +6", dict(gain=3), "compIn", 0),
+    ("Comp In off -> on, GAIN +6", dict(gain=3, compIn=0), "compIn", 1),
+    ("Limit In on -> off while limiting (LEVEL -18, GAIN +6)", dict(limIn=1, level=0, gain=3), "limIn", 0),
     ("Link on -> off", dict(), "link", 0),
     ("Comp Attack Slow -> Fast", dict(cattack=SLOW), "cattack", FAST),
     ("Recovery 100 ms -> Auto 2", dict(crec=0), "crec", A2),
@@ -346,8 +351,7 @@ c12_cases = [
     ("Threshold -12 -> -42", dict(thresh=15), "thresh", 0),
     ("Gain 0 -> +20 dB", dict(gain=0), "gain", 10),
     ("Gain +20 -> 0 dB", dict(gain=10), "gain", 0),
-    ("Level -18 -> -7 (limiter on)", dict(limIn=1, level=0), "level", 22),
-    ("Level -7 -> -18 (limiter on)", dict(limIn=1, level=22), "level", 0),
+    ("Level -18 -> -7 while limiting (GAIN +6)", dict(limIn=1, level=0, gain=3), "level", 22),
     ("Mix 100 -> 0 %", dict(), "mix", 0.0),
     ("Output -12 -> +12 dB", dict(output=-12.0), "output", 12.0),
     ("Bypass off -> on", dict(), "bypass", 1),
@@ -364,6 +368,22 @@ for name, extra_kw, key, to in c12_cases + c12_info:
     a = render("c12_ref", c12_sig, FS, par(**kw))
     b = render("c12_sw", c12_sig, FS, par(**kw), change(2.0, key, to))
     c12.append((name, a, b))
+
+# C12 COMPRESS IN switched with GAIN set to make up the reduction (or more): the level has to go from the one
+# setting's steady level to the other's without passing either (the make-up and the reduction move together).
+# 1 kHz -10 dBFS, switched at 1.5 s; the stereo cases have R at -30 dBFS (under the threshold).
+ci_mono = sine(FS, 1000, 3.0, -10.0)
+ci_stereo = np.stack([sine(FS, 1000, 3.0, -10.0), sine(FS, 1000, 3.0, -30.0)], 1)
+c12_ci = []
+for name, sig, kw in (("T -42, 4:1, GAIN +20", ci_mono, dict(thresh=0, ratio=3, gain=10)),
+                      ("T -26, 4:1, GAIN +10", ci_mono, dict(thresh=8, ratio=3, gain=5)),
+                      ("T -30, 2:1, GAIN +8", ci_mono, dict(thresh=6, ratio=1, gain=4)),
+                      ("T -26, 4:1, GAIN +10, FAST, 100 ms, SAT off", ci_mono, dict(thresh=8, ratio=3, gain=5, cattack=FAST, crec=0, sat=0)),
+                      ("stereo, LINK on, T -26, 4:1, GAIN +10", ci_stereo, dict(thresh=8, ratio=3, gain=5)),
+                      ("stereo, LINK off, T -26, 4:1, GAIN +10", ci_stereo, dict(thresh=8, ratio=3, gain=5, link=0))):
+    for frm in (1, 0):
+        c12_ci.append((f"{name}, COMPRESS IN {'on -> off' if frm else 'off -> on'}",
+                       render("c12_ci", sig, FS, par(compIn=frm, **kw), change(1.5, "compIn", 1 - frm))))
 
 # C13 robustness
 c13_silence = render("c13_silence", np.zeros((2 * FS, 2)), FS, par())
@@ -392,6 +412,13 @@ for fs in RATES14:
         for r in range(5):
             c14_c6[(fs, "comp", att, r)] = render(f"c14c_{fs}_{att}_{r}", step_signal(fs, -22.0, -12.0), fs,
                                                   comp_only(thresh=5, ratio=r, cattack=att, crec=1))
+# C14 host rates under 22.05 kHz, where 8x oversampling leaves the internal rate under 176.4 kHz (under 100 kHz
+# below 12.5 kHz): a 440 Hz -20 dBFS sine with the defaults, and the same bypassed
+RATES14_LOW = (8000, 11025, 12000, 16000, 22050)
+c14_low = {fs: render(f"c14low_{fs}", np.stack([sine(fs, 440, 2.0, -20.0)] * 2, 1), fs, par()) for fs in RATES14_LOW}
+c14_low_byp = {fs: render(f"c14lowb_{fs}", np.stack([sine(fs, 440, 2.0, -20.0)] * 2, 1), fs, par(bypass=1)) for fs in RATES14_LOW}
+# ... and the limiter there (C5's first case: LEVEL -14, 50 ms, input -2 dBFS)
+c14_low_lim = {fs: render(f"c14lowl_{fs}", sine(fs, 1000, 3.0, -2.0), fs, lim_only(level=8)) for fs in (8000, 11025)}
 
 # ======================================================================================= B. saturation
 s1 = {}
@@ -441,7 +468,8 @@ def smpte(fs, peak_db, seconds=3.0):
 s13 = {pk: render(f"s13_{pk}", smpte(FS, pk), FS, sat_only()) for pk in (-12.0, -6.0, 0.0)}
 
 # ======================================================================================= C. the plug-in as a whole
-k1 = {fs: render(f"k1_{fs}", sine(fs, 1000, 2.0, -20.0), fs, par(compIn=0, sat=0)) for fs in (32000, 44100, 48000, 88200, 96000, 176400, 192000)}
+k1 = {fs: render(f"k1_{fs}", sine(fs, 1000, 2.0, -20.0), fs, par(compIn=0, sat=0))
+      for fs in (8000, 11025, 12000, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000)}
 k1_imp = {}
 for fs in (44100, 48000, 88200, 96000):
     x = np.zeros(fs)
@@ -608,6 +636,24 @@ for name, a, b in c12:
         print(f"  (C12 {name}: difference above 12 kHz {peak:.1f} dBFS, recorded)", flush=True)
     else:
         check(f"C12 switching {name}: no click (difference above 12 kHz < -70 dBFS)", peak < -70.0, f"{peak:.1f} dBFS")
+    if "Limit" in name or "Level" in name:
+        moved = float(np.max(np.abs(d[i0:])))
+        check(f"C12 ... {name}: the limiter is at work (the switch changes the output)", moved > 1e-3, f"largest change {moved:.2e}")
+
+for name, k in c12_ci:
+    y = out(k)
+    lat = int(result(k).get("latency", 0))
+    s0 = int(1.5 * FS) + lat
+    for ch in range(y.shape[1]):
+        e = envelope_db(y[:, ch])
+        before = float(np.median(e[s0 - FS // 4:s0 - FS // 20]))
+        after = float(np.median(e[s0 + FS // 4:s0 + FS // 2]))
+        seg = e[s0 - 100:s0 + FS // 10]
+        over = float(np.max(seg)) - max(before, after)
+        under = min(before, after) - float(np.min(seg))
+        side = "" if y.shape[1] == 1 else (" L" if ch == 0 else " R")
+        check(f"C12 {name}{side}: the level goes from {before:.2f} to {after:.2f} dBFS without passing either by more than 0.5 dB",
+              over <= 0.5 and under <= 0.5, f"above {over:+.2f} dB, below {under:+.2f} dB")
 
 ys = out(c13_silence)
 check("C13 a new instance given silence gives silence (exactly 0)", float(np.max(np.abs(ys))) == 0.0, f"peak {np.max(np.abs(ys)):.3e}")
@@ -639,6 +685,24 @@ for key in set(k[1:] for k in c14_c6):
     ts = [attack_ms(c14_c6[(fs,) + key], fs) for fs in RATES14]
     spread6 = max(spread6, max(ts) - min(ts))
 check("C14 C6 at 44.1 / 48 / 96 / 192 kHz: attack times the same within 0.2 ms", spread6 <= 0.2, f"largest spread {spread6:.3f} ms")
+for fs in RATES14_LOW:
+    k = c14_low[fs]
+    nf = int(result(k).get("nonfinite", -1))
+    g = max(level(out(k)[:, ch], fs, 440) for ch in (0, 1)) + 20.0
+    check(f"C14 {fs / 1000:g} kHz: every sample finite, a 440 Hz -20 dBFS sine comes out at its level (+- 0.05 dB)",
+          nf == 0 and abs(g) <= 0.05, f"non-finite {nf}, level {g:+.3f} dB")
+    kb = c14_low_byp[fs]
+    y, x = out(kb), inp(kb)
+    lat = int(result(kb).get("latency", 0))
+    delayed = np.zeros_like(x)
+    delayed[lat:] = x[:len(x) - lat]
+    dd = np.abs(y - delayed)
+    worst = float(np.max(dd)) if np.all(np.isfinite(dd)) else float("inf")
+    check(f"C14 {fs / 1000:g} kHz bypassed: the output is the input delayed by the latency, sample for sample", worst == 0.0,
+          f"largest difference {worst:.3e}")
+for fs, k in c14_low_lim.items():
+    o = level(out(k)[:, 0], fs, 1000)
+    check(f"C14 {fs / 1000:g} kHz: limiter LEVEL -14, 50 ms, input -2 dBFS: output -14.0 +- 0.2 dBFS (C5)", abs(o + 14.0) <= 0.2, f"{o:.3f} dBFS")
 
 print("--- B. saturation", flush=True)
 S1_WANT = {10: (-1.30, 0.15), 20: (-0.35, 0.10), 50: (-0.06, 0.04), 1000: (0.0, 0.02)}
@@ -775,7 +839,8 @@ for pk, k in s13.items():
     check(f"S13 SMPTE IMD (60 Hz + 7 kHz, 4:1) at {pk:+.0f} dBFS peak: {S13_WANT[pk]} % +- 20 %", abs(imd / S13_WANT[pk] - 1.0) <= 0.2, f"{imd:.4f} %")
 
 print("--- C. the plug-in as a whole", flush=True)
-K1_LAT = {32000: 65, 44100: 60, 48000: 60, 88200: 49, 96000: 49, 176400: 0, 192000: 0}
+K1_LAT = {8000: 65, 11025: 65, 12000: 65, 16000: 65, 22050: 65, 32000: 65, 44100: 60, 48000: 60, 88200: 49, 96000: 49,
+          176400: 0, 192000: 0}
 for fs, k in k1.items():
     lat = int(result(k).get("latency", -1))
     check(f"K1 {fs / 1000:g} kHz: latency reported {K1_LAT[fs]} samples", lat == K1_LAT[fs], f"{lat}")
@@ -787,7 +852,10 @@ for fs, k in k1.items():
     expect_cycles = lat * 1000.0 / fs
     frac = (cycles - expect_cycles + 0.5) % 1.0 - 0.5
     tau = (expect_cycles + frac) * fs / 1000.0
-    check(f"K1 {fs / 1000:g} kHz: phase delay at 1 kHz - latency in [0, 1) samples", 0.0 <= tau - lat < 1.0, f"{tau - lat:+.3f} samples")
+    # (under 22.05 kHz the high-passes' lead at 1 kHz, about 2 us, is more than the delay the pole has at that
+    #  internal rate: up to about a hundredth of a sample under the latency, still far from a sample misreported)
+    lo = 0.0 if fs >= 22050 else -0.05
+    check(f"K1 {fs / 1000:g} kHz: phase delay at 1 kHz - latency in [{lo:g}, 1) samples", lo <= tau - lat < 1.0, f"{tau - lat:+.3f} samples")
 for fs, k in k1_imp.items():
     y = out(k)[:, 0]
     lat = int(result(k).get("latency", -1))

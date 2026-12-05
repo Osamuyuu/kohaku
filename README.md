@@ -59,7 +59,7 @@ be replaced, and the installer says so.
 | IN | lever down = bypass (the host's bypass), latency-compensated |
 | Meters, lamps | gain reduction (one needle, or one per channel with LINK off) and output VU (0 VU = −18 dBFS); COMPRESS, LIMIT, HEAT (the added harmonics) and OVER (the output reached 0 dBFS) lamps |
 | A / B | two sets of settings, *Copy to B / A*; both saved with the project |
-| Undo / Redo | one step (up to 100) per knob move, click, typed value, lever and A / B switch, undoable the moment it ends; moves of one control less than 0.4 s apart are one step. Bypass and automation played by the host are not recorded |
+| Undo / Redo | one step (up to 100) per knob move, click, typed value, lever and A / B switch, undoable the moment it ends; moves of one control less than 0.4 s apart are one step, unless an Undo, Redo or A / B switch comes between them. Bypass and automation played by the host are not recorded |
 | Hint bar | a line of help (Korean) for whatever the mouse is over; over a meter, its reading |
 | Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer |
 
@@ -76,9 +76,9 @@ RECOVERY also takes `a1`, `auto 2` and the like). No presets.
    source with a non-linear magnetising branch and three hysteresis elements. Its saturation grows with level and
    towards low frequencies (the whole plug-in with COMPRESS out, DRIVE 0: 50 Hz at 0 dBFS 0.22 % THD, 20 Hz at
    0 dBFS 3.3 %, 1 kHz at 0 dBFS 0.09 %, measured).
-3. **Oversampling.** Up to 176.4 kHz or more (4x at 44.1 / 48 kHz, 2x at 88.2 / 96 kHz, none at 176.4 / 192 kHz),
-   JUCE's half-band FIR filters; the latency they leave is topped up to a whole sample with a plain delay and
-   reported to the host.
+3. **Oversampling.** To 176.4 kHz or more (4x at 44.1 / 48 kHz, 2x at 88.2 / 96 kHz, none at 176.4 / 192 kHz; at
+   most 8x, so under 22.05 kHz the internal rate stays lower), JUCE's half-band FIR filters; the latency they
+   leave is topped up to a whole sample with a plain delay and reported to the host.
 4. **Diode bridge.** The gain cell sets the gain from the control voltage and adds the bridge's own distortion,
    which follows from the shape of the diodes: mostly 3rd harmonic, about (1 − G) A² / 12 of the signal (G = the
    gain, A = the output level in the bridge's units), so none without gain reduction and more the harder and
@@ -89,7 +89,8 @@ RECOVERY also takes `a1`, `auto 2` and the like). No presets.
    short peak and slow after a long stretch of reduction. The larger of the two sections controls the bridge.
 6. **Class A stage.** Asymmetric soft limit, the negative side first: mostly 2nd harmonic (1 kHz at 0 dBFS:
    2nd −62 dBc, 3rd −69 dBc).
-7. **Output.** 50 kHz pole, back down to the host's rate, 2 Hz DC blocking filter, output transformer, OUTPUT.
+7. **Output.** 50 kHz pole (at host rates under 13.9 kHz it sits at 0.45 x the internal rate instead, under that
+   rate's Nyquist frequency), back down to the host's rate, 2 Hz DC blocking filter, output transformer, OUTPUT.
    MIX blends the compressed signal with the bridge's input before the class A stage, so the colour of the
    amplifier and the output transformer stays whatever MIX is. Bypass cross-fades (20 ms) to the input delayed by
    the latency.
@@ -97,7 +98,8 @@ RECOVERY also takes `a1`, `auto 2` and the like). No presets.
 DRIVE moves the knees of both transformers and of the class A stage together (it divides them by the DRIVE gain),
 so it changes the harmonics, not the level. The 50 kHz pole (Q 0.7) delays low frequencies by about 4.5 µs
 (1 / (Q · 2π · 50 kHz)) and the high-passes advance them a little, which a whole-sample latency cannot report: at
-1 kHz the output lags the reported latency by 0.06 sample at 48 kHz, 0.25 sample at 192 kHz (measured).
+1 kHz the output lags the reported latency by 0.06 sample at 48 kHz, 0.25 sample at 192 kHz; under 22.05 kHz,
+where the pole's delay is shorter than the high-passes' lead, it is up to 0.011 sample early (measured).
 
 ## Things to know
 
@@ -105,6 +107,8 @@ so it changes the harmonics, not the level. The 50 kHz pole (Q 0.7) delays low f
   sound passes before it acts, so the output can go over LEVEL, and over 0 dBFS. To use it as an output ceiling,
   keep MIX at 100 % (MIX blends in signal the limiter has not seen).
 - **GAIN works only while COMPRESS is in**, as on the hardware of this kind; with COMPRESS out its knob is shown dim.
+  Switching COMPRESS in or out moves the make-up together with the gain reduction, so the level moves from the one
+  setting's to the other's without a swell or a dip (within 0.2 dB of the two on the way, measured).
 - **The bridge's distortion grows with the gain reduction and with the level.** Measured with the defaults
   (THRESHOLD −18 dBFS, 2:1): 1 kHz at −18 dBFS (no reduction) 0.004 % THD; at −6 dBFS (about 4.5 dB of reduction)
   1.0 %; at 0 dBFS (about 7 dB) 3.0 %, mostly 3rd harmonic. SAT off takes the harmonics out and leaves the

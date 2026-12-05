@@ -33,11 +33,18 @@ jobs:
           set -e
           V="$HOME/Library/Audio/Plug-Ins/VST3/Kohaku.vst3"
           A="$HOME/Library/Audio/Plug-Ins/Components/Kohaku.component"
-          test -f "$V/Contents/MacOS/Kohaku" && test -f "$A/Contents/MacOS/Kohaku"
+          # (one command per line: set -e does not stop at a failure inside an && list)
+          test -f "$V/Contents/MacOS/Kohaku"
+          test -f "$A/Contents/MacOS/Kohaku"
           if xattr -r "$V" "$A" | grep -q com.apple.quarantine; then echo "quarantine flag present"; exit 1; fi
           echo "no quarantine flag"
-          codesign --verify --deep --strict "$V" && codesign --verify --deep --strict "$A" && echo "signatures valid"
+          codesign --verify --deep --strict "$V"
+          codesign --verify --deep --strict "$A"
+          echo "signatures valid"
           lipo -info "$V/Contents/MacOS/Kohaku"
+          lipo "$V/Contents/MacOS/Kohaku" -verify_arch arm64 x86_64
+          lipo "$A/Contents/MacOS/Kohaku" -verify_arch arm64 x86_64
+          echo "universal (arm64 + x86_64)"
 
       - name: auval
         run: |

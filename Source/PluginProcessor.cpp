@@ -143,6 +143,7 @@ void KohakuAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     bypassRamp.setup (sampleRate, kRampSeconds);
     // half a second more than the longest block the host said it would send (see reset())
     stoppedAfterMs = 500 + (juce::uint32) std::ceil (1000.0 * maxBlock / sampleRate);
+    avgMaxCount = (juce::int64) std::ceil (0.1 * sampleRate);    // the VU mean: no older than 0.1 s if nobody reads it
     prepared = true;
     resetState();
 }
@@ -175,6 +176,8 @@ void KohakuAudioProcessor::resetState()
     dryRing.clear();
     dryNow.clear();
     dryPos = 0;
+    avgSum[0] = avgSum[1] = 0.0;
+    avgCount = 0;
     engine.reset (readSettings());
     bypassRamp.setCurrentAndTarget (raw[rBypass]->load() > 0.5f ? 1.0 : 0.0);
     bypassSettled.store (raw[rBypass]->load() > 0.5f);
@@ -208,11 +211,21 @@ void KohakuAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
     for (int start = 0; start < n; start += maxBlock)
         processChunk (buffer, start, juce::jmin (maxBlock, n - start), nCh);
 
+    // the VU meter's input: the mean |output| of all the audio since the editor last read it, not of this block
+    // only (with small blocks and low notes one block's mean depends on where in the wave the block falls)
+    if (outAvgTaken.exchange (false) || avgCount > avgMaxCount)
+    {
+        avgSum[0] = avgSum[1] = 0.0;
+        avgCount = 0;
+    }
+    for (int c = 0; c < nCh; ++c)
+        avgSum[c] += blockAbs[c];
+    avgCount += n;
     for (int c = 0; c < 2; ++c)
     {
         const int src = juce::jmin (c, nCh - 1);
         grDb[c].store (bypassOn ? 0.0f : (float) blockGr[src]);
-        outAvg[c].store ((float) (blockAbs[src] / n));
+        outAvg[c].store ((float) (avgSum[src] / (double) avgCount));
     }
     compGrDb.store (bypassOn ? 0.0f : (float) blockComp);
     limGrDb.store (bypassOn ? 0.0f : (float) blockLim);
@@ -284,19 +297,23 @@ void KohakuAudioProcessor::processChunk (juce::AudioBuffer<Float>& buffer, int s
     blockLim = juce::jmax (blockLim, engine.limGrDb);
     blockHeat = juce::jmax (blockHeat, engine.heatDb);
 
-    // 5) Bypass: a 20 ms cross-fade to the delayed input
+    // 5) Bypass: a 20 ms cross-fade to the delayed input. Fully bypassed, the output is that input itself (not
+    //    y + (dry - y), which rounds, and loses the input altogether should y ever be huge).
     for (int i = 0; i < n; ++i)
     {
         const double bp = bypassRamp.next();
         for (int c = 0; c < nCh; ++c)
         {
-            const double y = io[c][i];
-            double o = y + (dryNow.getSample (c, i) - y) * bp;
-            if (! std::isfinite (o))
-                o = 0.0;
-            buffer.getWritePointer (c, start)[i] = (Float) o;
-            blockAbs[c] += std::abs (o);
-            blockPeak = juce::jmax (blockPeak, std::abs (o));
+            const double dry = dryNow.getSample (c, i);
+            double y = io[c][i];
+            if (! std::isfinite (y))
+                y = 0.0;
+            auto o = (Float) (bp >= 1.0 ? dry : y + (dry - y) * bp);
+            if (! isFiniteSample (o))       // (after the conversion: a finite double can be too large for a float)
+                o = (Float) 0;
+            buffer.getWritePointer (c, start)[i] = o;
+            blockAbs[c] += std::abs ((double) o);
+            blockPeak = juce::jmax (blockPeak, std::abs ((double) o));
         }
     }
 }
@@ -418,8 +435,11 @@ bool KohakuAudioProcessor::canRedo() const
     return ! redoStack.empty() && cur.sameAs (lastApplied);
 }
 
+// (Undo, Redo and an A / B switch come between two moves of one control: the move after one of them is a step of
+//  its own, however soon it follows the move before)
 void KohakuAudioProcessor::undo()
 {
+    lastGestureIndex = -1;
     const auto cur = capture();
     Snapshot target;
     {
@@ -441,6 +461,7 @@ void KohakuAudioProcessor::undo()
 
 void KohakuAudioProcessor::redo()
 {
+    lastGestureIndex = -1;
     const auto cur = capture();
     Snapshot target;
     {
@@ -480,6 +501,7 @@ void KohakuAudioProcessor::setActiveSlot (int slot)
     slot = juce::jlimit (0, 1, slot);
     if (slot == getActiveSlot())
         return;
+    lastGestureIndex = -1;
     markUndoStep();
     const auto cur = capture();
     Snapshot target;

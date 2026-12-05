@@ -1141,6 +1141,49 @@ int main (int argc, char* argv[])
         }
         check ("U7 -18 dBFS 1 kHz sine: VU input u (0 VU = 0.70795)", MainView::kVuScale * avg, 0.70795f, 0.001f);
     }
+    // ... and the needle on a steady 0 VU tone stays still with small blocks and low notes: the display ticks every
+    // 16 ms (up to 2 ms late, like a timer) while the audio comes in blocks of 32 .. 512 samples, so the meter has to
+    // read all the audio since its last tick, not the last block only
+    {
+        Random jitter (5);
+        for (int blk : { 32, 64, 128, 512 })
+            for (double f : { 50.0, 100.0 })
+            {
+                auto pv = makeProc (blk, [&] (KohakuAudioProcessor& q) { setRaw (q, pid::bypass, 1.0f); });
+                std::unique_ptr<AudioProcessorEditor> ev (pv->createEditorIfNeeded());
+                auto& vv = dynamic_cast<KohakuAudioProcessorEditor*> (ev.get())->getView();
+                vv.useManualClockForTesting();
+                AudioBuffer<float> b (2, blk);
+                MidiBuffer m;
+                const double amp = std::pow (10.0, -18.0 / 20.0);
+                int64 pos = 0;
+                float lo = 10.0f, hi = -10.0f;
+                for (int k = 1; k <= 375; ++k)        // 6 s of ticks; the swing is read over the last 4 s
+                {
+                    const double tickAt = 16.0 * k + 2.0 * jitter.nextDouble();
+                    while ((double) (pos + blk) * 1000.0 / sr <= tickAt)
+                    {
+                        for (int i = 0; i < blk; ++i)
+                        {
+                            const float s = (float) (amp * std::sin (2.0 * MathConstants<double>::pi * f * (double) (pos + i) / sr));
+                            b.setSample (0, i, s);
+                            b.setSample (1, i, s);
+                        }
+                        pv->processBlock (b, m);
+                        pos += blk;
+                    }
+                    vv.tick (1000.0 + tickAt);
+                    if (tickAt >= 2000.0)
+                    {
+                        lo = jmin (lo, vv.vuMeter.getNeedle (0));
+                        hi = jmax (hi, vv.vuMeter.getNeedle (0));
+                    }
+                }
+                check ("U7 VU needle on a 0 VU " + String ((int) f) + " Hz tone, blocks of " + String (blk) + ": swing (dB)",
+                       20.0f * std::log10 (hi / lo), 0.0f, 0.15f);
+                pv->editorBeingDeleted (ev.get());
+            }
+    }
 
     // ================================================================ U8 needles
     {
@@ -1383,6 +1426,52 @@ int main (int argc, char* argv[])
             check ("600 automation moves: no undo steps", (float) (proc->getHistorySizeForTesting() - steps), 0.0f, 0.0f);
             setP (pid::compThresh, (float) kDefaultThreshold);
             setP (pid::drive, 0.0f);
+        }
+        // a move of the same control less than 0.4 s after the last is only one step with that one if nothing came
+        // in between: after an A / B switch or a Redo it is a step of its own (a new instance each)
+        {
+            auto p4 = makeProc (block, nullptr);
+            std::unique_ptr<AudioProcessorEditor> e4 (p4->createEditorIfNeeded());
+            auto& v4 = dynamic_cast<KohakuAudioProcessorEditor*> (e4.get())->getView();
+            v4.useManualClockForTesting();
+            auto mix4 = [&] { auto* prm = p4->apvts.getParameter (pid::mix); return prm->convertFrom0to1 (prm->getValue()); };
+            fakeMs += 1000;
+            wheelRaw (*v4.continuous[kMixKnob], -0.5f);         // A: MIX down a notch
+            const float mixA = mix4();
+            fakeMs += 150;
+            v4.bButton.onClick();                                 // B (a copy of A)
+            fakeMs += 150;
+            const int steps = p4->getHistorySizeForTesting();
+            wheelRaw (*v4.continuous[kMixKnob], -0.5f);         // B: MIX down again, 0.3 s after the first
+            check1 ("MIX moved on B 0.3 s after a move on A and the switch to B (" + String (mixA, 1) + " -> " + String (mix4(), 1) + ")",
+                    mix4() < mixA - 0.01f && p4->getActiveSlot() == 1);
+            check ("  ... a step of its own", (float) (p4->getHistorySizeForTesting() - steps), 1.0f, 0.0f);
+            v4.undoButton.onClick();
+            check ("  Undo: still on B (slot)", (float) p4->getActiveSlot(), 1.0f, 0.0f);
+            check ("  ... MIX as before the move on B", mix4(), mixA, 0.001f);
+            v4.undoButton.onClick();
+            check ("  second Undo: back to A (the switch)", (float) p4->getActiveSlot(), 0.0f, 0.0f);
+            p4->editorBeingDeleted (e4.get());
+        }
+        {
+            auto p5 = makeProc (block, nullptr);
+            std::unique_ptr<AudioProcessorEditor> e5 (p5->createEditorIfNeeded());
+            auto& v5 = dynamic_cast<KohakuAudioProcessorEditor*> (e5.get())->getView();
+            v5.useManualClockForTesting();
+            auto mix5 = [&] { auto* prm = p5->apvts.getParameter (pid::mix); return prm->convertFrom0to1 (prm->getValue()); };
+            auto& well5 = v5.continuousWell (kMixKnob);
+            fakeMs += 1000;
+            typeInto (well5, "40");
+            fakeMs += 100;
+            v5.undoButton.onClick();
+            fakeMs += 100;
+            v5.redoButton.onClick();
+            check ("MIX typed 40, Undo, Redo: MIX", mix5(), 40.0f, 0.001f);
+            fakeMs += 100;
+            typeInto (well5, "60");                               // 0.3 s after the first, right after the Redo
+            v5.undoButton.onClick();
+            check ("  MIX typed 60 right after the Redo, then Undo: MIX back to 40", mix5(), 40.0f, 0.001f);
+            p5->editorBeingDeleted (e5.get());
         }
     }
 

@@ -354,6 +354,8 @@ void MainView::tick (double now)
         shownComp = stale || bypassed ? 0.0f : proc.compGrDb.load();
         shownLim = stale || bypassed ? 0.0f : proc.limGrDb.load();
         const float avg = stale ? 0.0f : juce::jmax (proc.outAvg[0].load(), proc.outAvg[1].load());
+        if (fresh)
+            proc.outAvgTaken.store (true);      // the next reading is the mean of the audio from now on
         const float u = juce::jmin (1.04f, kVuScale * avg);
         shownVu = u > 0.0f ? 3.0f + 20.0f * std::log10 (u) : -100.0f;
 

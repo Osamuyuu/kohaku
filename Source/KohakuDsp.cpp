@@ -9,6 +9,7 @@ namespace
 
     double coeff (double tauSeconds, double fs) noexcept { return 1.0 - std::exp (-1.0 / (tauSeconds * fs)); }
     double dbToGain (double db) noexcept { return std::exp (db * kLn10Over20); }
+    double gainToDb (double g) noexcept { return std::log (g) / kLn10Over20; }
 }
 
 //==============================================================================
@@ -253,7 +254,7 @@ void Engine::prepare (double hostRate, int f, int numChannels, int maxBlockSize,
         slowHp[c].setup (kSlowHighPassHz, fsI);
         bridge[c].prepare (fsI);
         classA[c].prepare (fsI);
-        hfPole[c] = Biquad::lowPass (50000.0, 0.7, fsI);
+        hfPole[c] = Biquad::lowPass (std::min (kHfPoleHz, kHfPoleMaxOfRate * fsI), kHfPoleQ, fsI);
         delayLine[c].assign ((size_t) std::max (1, extraDelay), 0.0);
     }
     delayLen = std::max (0, extraDelay);
@@ -262,7 +263,8 @@ void Engine::prepare (double hostRate, int f, int numChannels, int maxBlockSize,
     drive.setup (fs, kDriveRampSeconds, true);
     sat.setup (fs, kRampSeconds);
     output.setup (fs, kRampSeconds);
-    makeup.setup (fsI, kRampSeconds);
+    for (auto& m : makeUp)
+        m.ramp.setup (fsI, kRampSeconds);
     mix.setup (fsI, kRampSeconds);
     linkRamp.setup (fsI, kRampSeconds);
     offK1 = coeff (kSectionOffTau, fsI);
@@ -317,16 +319,51 @@ void Engine::set (const EngineSettings& s) noexcept
     drive.setTarget (dbToGain (std::clamp (st.driveDb, kDriveMinDb, kDriveMaxDb)));
     sat.setTarget (st.sat ? 1.0 : 0.0);
     output.setTarget (dbToGain (std::clamp (st.outputDb, kOutputMinDb, kOutputMaxDb)));
-    makeup.setTarget (st.compIn ? dbToGain (gainDb (std::clamp (st.gain, 0, kNumGains - 1))) : 1.0);
     mix.setTarget (std::clamp (st.mix, 0.0, 1.0));
     linkRamp.setTarget (st.link && nCh == 2 ? 1.0 : 0.0);
+
+    // make-up: GAIN only while COMPRESS is in
+    makeUpTargetDb = st.compIn ? gainDb (std::clamp (st.gain, 0, kNumGains - 1)) : 0.0;
+    const double target = dbToGain (makeUpTargetDb);
+    if (st.compIn != makeUpIn)
+    {
+        makeUpIn = st.compIn;
+        for (int c = 0; c < kMaxChannels; ++c)
+        {
+            auto& m = makeUp[c];
+            m.comingIn = makeUpIn;
+            if (makeUpIn)
+            {
+                m.startDb = gainToDb (m.gain);
+                m.startGr = compGr[c];
+                m.ramp.setCurrentAndTarget (m.gain);
+                m.ramp.setTarget (target);
+            }
+            else
+            {
+                m.outDb = gainToDb (m.gain);
+            }
+        }
+    }
+    else if (makeUpIn)
+    {
+        for (auto& m : makeUp)
+            m.ramp.setTarget (target);
+    }
 }
 
 void Engine::reset (const EngineSettings& s) noexcept
 {
     set (s);
-    for (auto* r : { &drive, &sat, &output, &makeup, &mix, &linkRamp })
+    for (auto* r : { &drive, &sat, &output, &mix, &linkRamp })
         r->setCurrentAndTarget (r->getTarget());
+    for (auto& m : makeUp)
+    {
+        m.gain = dbToGain (makeUpTargetDb);
+        m.ramp.setCurrentAndTarget (m.gain);
+        m.outDb = 0.0;
+        m.comingIn = false;
+    }
     for (int c = 0; c < kMaxChannels; ++c)
         resetChannel (c);
     delayPos = 0;
@@ -349,6 +386,7 @@ void Engine::resetChannel (int c) noexcept
     classA[c].reset();
     hfPole[c].reset();
     cPrev[c] = lPrev[c] = 0.0;
+    compGr[c] = 0.0;
     std::fill (delayLine[c].begin(), delayLine[c].end(), 0.0);
     eA[c] = eB[c] = eI[c] = eY[c] = 0.0;
 }
@@ -376,6 +414,40 @@ void Engine::stepSection (Section& q, double D, double ka, bool autoRec, double 
         q = {};
     if (q.v1 < 1.0e-9) q.v1 = 0.0;                       // nothing left: no denormals
     if (q.v2 < 1.0e-9) q.v2 = 0.0;
+}
+
+// The make-up for this sample. COMPRESS IN changes the gain reduction and the make-up at once; moved on separate
+// clocks (the reduction's 5 ms discharge against a 20 ms ramp) the level would swell over both settings' levels
+// on the way out and dip under them on the way in. So while it switches, the make-up moves with the reduction:
+// switched out, it lets go at the same rate the compressor section discharges (5 ms, in dB); switched in, it makes
+// up the reduction as fast as that builds up (up to GAIN at most), and the ramp takes it the rest of the way.
+double Engine::nextMakeUp (int c, double compGrNow) noexcept
+{
+    auto& m = makeUp[c];
+    compGr[c] = compGrNow;
+    if (makeUpIn)
+    {
+        double g = m.ramp.next();
+        if (m.comingIn)
+        {
+            g = std::max (g, dbToGain (std::min (m.startDb + (compGrNow - m.startGr), makeUpTargetDb)));
+            if (! m.ramp.isMoving())
+                m.comingIn = false;
+        }
+        m.gain = g;
+    }
+    else if (m.outDb != 0.0)
+    {
+        m.outDb -= offK1 * m.outDb;
+        if (std::abs (m.outDb) < 1.0e-9)
+            m.outDb = 0.0;
+        m.gain = dbToGain (m.outDb);
+    }
+    else
+    {
+        m.gain = 1.0;
+    }
+    return m.gain;
 }
 
 //==============================================================================
@@ -418,7 +490,7 @@ void Engine::processInternal (double* const* ch, int nI) noexcept
     {
         const int h = i / factor;
         const double d = driveNow[(size_t) h], wn = satNow[(size_t) h];
-        const double gm = makeup.next(), mx = mix.next(), lk = linkRamp.next();
+        const double mx = mix.next(), lk = linkRamp.next();
 
         // side chains: both are fed back (they hear the previous sample of what they control)
         for (int c = 0; c < nCh; ++c)
@@ -460,11 +532,16 @@ void Engine::processInternal (double* const* ch, int nI) noexcept
             compGrDb = std::max (compGrDb, comp[c].v1);
             limGrDb = std::max (limGrDb, lim[c].v1);
         }
+        // (the compressor's own part, linked the same way: the make-up follows it while COMPRESS IN switches)
+        double cg[kMaxChannels] = { comp[0].v1, comp[1].v1 };
         if (nCh == 2)
         {
             const double linked = std::max (cv[0], cv[1]);
             cv[0] += lk * (linked - cv[0]);
             cv[1] += lk * (linked - cv[1]);
+            const double linkedComp = std::max (cg[0], cg[1]);
+            cg[0] += lk * (linkedComp - cg[0]);
+            cg[1] += lk * (linkedComp - cg[1]);
         }
 
         for (int c = 0; c < nCh; ++c)
@@ -475,6 +552,7 @@ void Engine::processInternal (double* const* ch, int nI) noexcept
             const double s = ch[c][i];
             const double yb = bridge[c].process (s, G, cvp, wn);
             cPrev[c] = yb;
+            const double gm = nextMakeUp (c, std::clamp (cg[c], 0.0, kMaxGrDb));
             const double ym = yb * gm;
             lPrev[c] = ym;                                       // the limiter hears the make-up output, before Mix
             const double yx = mx * ym + (1.0 - mx) * s;

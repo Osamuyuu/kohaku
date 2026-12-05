@@ -69,7 +69,8 @@ public:
     // for the editor, written after every block
     std::atomic<float> grDb[2] {};                 // largest gain reduction of the block per channel (0 while bypassed)
     std::atomic<float> compGrDb { 0.0f }, limGrDb { 0.0f };
-    std::atomic<float> outAvg[2] {};               // mean |output| of the block per channel
+    std::atomic<float> outAvg[2] {};               // mean |output| per channel since the editor last took it (below)
+    std::atomic<bool> outAvgTaken { false };       // set by the editor after reading outAvg: the next block starts a new mean
     std::atomic<float> outPeak { 0.0f };           // largest |output| since the editor last took it (exchange (0))
     std::atomic<float> heatDb { -120.0f };         // largest HEAT since the editor last took it (exchange (-120))
     std::atomic<juce::uint32> blockCount { 0 };    // bumped after every block: the editor only moves its displays on new audio
@@ -124,6 +125,8 @@ private:
 
     // meters of the block being processed
     double blockGr[2] {}, blockComp = 0.0, blockLim = 0.0, blockHeat = -120.0, blockAbs[2] {}, blockPeak = 0.0;
+    double avgSum[2] {};                         // |output| summed since the editor last took outAvg (audio thread)
+    juce::int64 avgCount = 0, avgMaxCount = 4800;
 
     std::atomic<float>* raw[kohaku::kNumParameters] {};
 
