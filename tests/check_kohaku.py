@@ -449,6 +449,7 @@ for fs in (44100, 48000, 88200, 96000):
     k1_imp[fs] = render(f"k1i_{fs}", x, fs, par(compIn=0, sat=0))
 k2_exact = render("k2_exact", noise_sig, FS, par(limIn=1, drive=6.0), change(1.0, "bypass", 1))
 k2_dip = render("k2_dip", sine(FS, 1000, 3.0, -6.0), FS, par(), change(1.5, "bypass", 1))
+k2_dip_off = render("k2_dip_off", sine(FS, 1000, 3.0, -6.0), FS, par(compIn=0), change(1.5, "bypass", 1))
 k3_mix0 = render("k3_mix0", noise_sig, FS, par(mix=0.0, thresh=0, ratio=3, limIn=1, level=0))
 k3_off = render("k3_off", noise_sig, FS, par(compIn=0, limIn=0))
 k3_lin = {m: render(f"k3_mix{int(m)}", sine(FS, 1000, 3.0, -12.0), FS, par(sat=0, thresh=3, ratio=1, crec=3, mix=m)) for m in (0.0, 50.0, 100.0)}
@@ -800,15 +801,19 @@ delayed = np.zeros_like(x2)
 delayed[lat:] = x2[:len(x2) - lat]
 diff2 = float(np.max(np.abs(y2[seg] - delayed[seg])))
 check("K2 Bypass, after its fade: the output is the input delayed by the latency, sample for sample", diff2 == 0.0, f"largest difference {diff2:.3e}")
-yd = out(k2_dip)[:, 0]
-lat = int(result(k2_dip).get("latency", 0))
-e = envelope_db(yd)
-s0 = int(1.5 * FS) + lat
-before = float(np.median(e[s0 - FS // 4:s0 - FS // 20]))
-after = float(np.median(e[s0 + FS // 4:s0 + FS // 2]))
-dip = min(before, after) - float(np.min(e[s0 - 100:s0 + FS // 10]))
-check("K2 switching Bypass on at 1 kHz -6 dBFS: the level dips at most 0.1 dB below the lower of the two", dip <= 0.1,
-      f"{before:.2f} -> {after:.2f} dB, dip {dip:.3f} dB")
+for name, k in (("compressing (defaults)", k2_dip), ("COMPRESS off", k2_dip_off)):
+    yd = out(k)[:, 0]
+    lat = int(result(k).get("latency", 0))
+    e = envelope_db(yd)
+    s0 = int(1.5 * FS) + lat
+    # the lowest the envelope goes while steady before and after (a compressed tone ripples a little) against the
+    # lowest it goes during the 20 ms cross-fade
+    before = e[s0 - FS // 4:s0 - FS // 20]
+    after = e[s0 + FS // 4:s0 + FS // 2]
+    floor = min(float(np.min(before)), float(np.min(after)))
+    dip = floor - float(np.min(e[s0 - 100:s0 + FS // 10]))
+    check(f"K2 switching Bypass on at 1 kHz -6 dBFS, {name}: the level dips at most 0.1 dB below where it is when steady", dip <= 0.1,
+          f"{float(np.median(before)):.2f} -> {float(np.median(after)):.2f} dB, dip {dip:.3f} dB")
 
 d3 = out(k3_mix0) - out(k3_off)
 r3 = db(np.max(np.abs(d3)) / np.max(np.abs(out(k3_off)))) if np.max(np.abs(d3)) > 0 else -400.0
