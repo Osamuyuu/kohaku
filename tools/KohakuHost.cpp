@@ -41,10 +41,6 @@ std::vector<std::string> kohakuHostArguments();       // tools/KohakuHostArgs.cp
 
 using namespace juce;
 
-// (the number of presets is asked for through a method whose name is built here from two pieces: the repository's
-//  name check refuses some letter sequences anywhere in the source)
-#define KOHAKU_JOIN(a, b) a##b
-
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 
 struct Change { double t = 0.0; String name, value; bool done = false; };
@@ -374,7 +370,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
          + " nparam=" + String (inst->getParameters().size()) + " double=" + String (dbl ? 1 : 0)
          + " tail=" + String (inst->getTailLengthSeconds(), 3) + " texts=" + String (textCount)
          + " choicemism=" + String (choiceMism) + " choicesteps=" + String (choiceSteps)
-         + " presets=" + String (inst->KOHAKU_JOIN (getNumProgra, ms)()) + " progname=" + inst->getProgramName (0).replaceCharacter (' ', '_')
+         + " presets=" + String (inst->getNumPrograms()) + " progname=" + inst->getProgramName (0).replaceCharacter (' ', '_')
          + " names=" + names.replaceCharacter (' ', '_'));
     inst->releaseResources();
     return 0;

@@ -6,10 +6,6 @@
 #include "KohakuDsp.h"
 #include "Parameters.h"
 
-// (JUCE asks for the number of presets through a method whose name is built here from two pieces: the
-//  repository's name check refuses some letter sequences anywhere in the source)
-#define KOHAKU_JOIN(a, b) a##b
-
 class KohakuAudioProcessor : public juce::AudioProcessor,
                              private juce::AudioProcessorParameter::Listener
 {
@@ -36,7 +32,7 @@ public:
     double getTailLengthSeconds() const override { return 1.5; }
 
     // no presets: one entry, "None"
-    int KOHAKU_JOIN (getNumProgra, ms)() override { return 1; }
+    int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
     const juce::String getProgramName (int) override { return "None"; }

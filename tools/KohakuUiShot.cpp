@@ -159,7 +159,7 @@ int main (int argc, char* argv[])
         MidiBuffer m;
         raw.processBlock (buf, m);
         check ("processBlock before prepareToPlay returns, audio untouched", buf.getMagnitude (0, 300), 0.25f, 0.0f);
-        check ("no presets: one entry", (float) raw.KOHAKU_JOIN (getNumProgra, ms)(), 1.0f, 0.0f);
+        check ("no presets: one entry", (float) raw.getNumPrograms(), 1.0f, 0.0f);
         checkText ("... named", raw.getProgramName (0), "None");
         checkText ("tail length", String (raw.getTailLengthSeconds(), 2), "1.50");
     }
