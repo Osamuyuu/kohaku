@@ -1229,6 +1229,16 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             const auto mid = dragUp (40, 1.0f, [&] (int j) { return j <= 20 ? left : fine; });
             check (nm + ": 20 px, then 20 px with the key pressed", mid.first, 0.088f, 0.004f);
             check1 (nm + ": ... and no jump on the way (largest step " + String (mid.second, 4) + ")", mid.second <= 0.008f);
+            // far past the end stop, then the key: the knob comes back at once, not after ten times the way past it
+            const auto a = centreOf (kn);
+            param (id)->setValueNotifyingHost (0.3f);
+            kn.mouseDown (mk (kn, a, a, 1, false, left));
+            kn.mouseDrag (mk (kn, a + Point<float> (0.0f, -400.0f), a, 1, true, left));
+            const float end = prop();
+            kn.mouseDrag (mk (kn, a + Point<float> (0.0f, -360.0f), a, 1, true, fine));
+            check (nm + ": 400 px up: at the end", end, 1.0f, 0.0f);
+            check (nm + ": ... 40 px back with the key: a tenth of 40 px below it", prop(), 1.0f - 0.016f, 0.004f);
+            kn.mouseUp (mk (kn, a + Point<float> (0.0f, -360.0f), a, 1, true, fine));
         }
         fakeMs += 1000;
         for (int k = 0; k < kNumContKnobs; ++k)
@@ -1736,6 +1746,35 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             ph->editorBeingDeleted (eh.get());
             ph->removeListener (&host);
             ph->apvts.getParameter (pid::compThresh)->removeListener (&threshGestures);
+        }
+        // the host moving the very control a step belongs to, after that step was undone: the step is not found again
+        {
+            auto pa = makeProc (block, nullptr);
+            std::unique_ptr<AudioProcessorEditor> ea (pa->createEditorIfNeeded());
+            auto& va = dynamic_cast<KohakuAudioProcessorEditor*> (ea.get())->getView();
+            va.useManualClockForTesting();
+            auto getA = [&] (const String& id) { auto* prm = pa->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
+            fakeMs += 1000;
+            typeInto (va.continuousWell (kMixKnob), "50");
+            fakeMs += 1000;
+            typeInto (va.continuousWell (kOutputKnob), "3");
+            setRaw (*pa, pid::output, -4.0f);                  // automation of OUTPUT plays
+            va.undoButton.onClick();
+            setRaw (*pa, pid::output, -5.0f);
+            va.refreshButtons();
+            va.undoButton.onClick();
+            check ("the host automates OUTPUT, the last control moved: the second Undo reaches MIX", getA (pid::mix), 100.0f, 0.001f);
+            check ("  ... OUTPUT stays where the host put it", getA (pid::output), -5.0f, 0.001f);
+            setRaw (*pa, pid::output, -6.0f);
+            va.refreshButtons();
+            check1 ("  ... then there is nothing left to undo, wherever the host goes", ! va.undoButton.isEnabled());
+            fakeMs += 1000;
+            va.bButton.onClick();
+            va.undoButton.onClick();
+            setRaw (*pa, pid::drive, 7.0f);
+            va.refreshButtons();
+            check1 ("a switch to B undone, then the host moves DRIVE: nothing to undo", ! va.undoButton.isEnabled());
+            pa->editorBeingDeleted (ea.get());
         }
         // Bypass and host automation are not undo steps
         {

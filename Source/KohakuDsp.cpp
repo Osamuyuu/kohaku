@@ -319,7 +319,8 @@ void Engine::updateCoefficients() noexcept
 
 void Engine::set (const EngineSettings& s) noexcept
 {
-    const bool limiterOut = st.limIn && ! s.limIn, compSwitched = s.compIn != makeUpIn;
+    const bool limiterOut = st.limIn && ! s.limIn, compressorOut = makeUpIn && ! s.compIn;
+    const bool compressorIn = ! makeUpIn && s.compIn;
     st = s;
     updateCoefficients();
     drive.setTarget (dbToGain (std::clamp (st.driveDb, kDriveMinDb, kDriveMaxDb)));
@@ -365,39 +366,48 @@ void Engine::set (const EngineSettings& s) noexcept
             m.ramp.setTarget (target);
     }
 
-    if (st.limIn)
-        for (auto& r : limRelease)
-            r.left = 0;
-    else if (limiterOut)
-        armLimiterRelease (compSwitched);
+    for (auto& r : release)     // a section that is in moves by itself
+    {
+        if (st.limIn)
+            r.lim0 = 0.0;
+        if (st.compIn)
+            r.comp0 = 0.0;
+    }
+    if (limiterOut || compressorOut)
+        armRelease (limiterOut, compressorOut, compressorIn);
 }
 
-// LIMIT IN switched out lets go in 5 ms, GAIN, OUTPUT and MIX take 20 ms. Changed together (an A / B switch, Undo),
-// the limiter would be gone long before the level it was holding down is: a burst of up to 18 dB over both settings.
-// So the limiter then gives back only as many dB as the ramps have taken away so far, for the 20 ms they last. (A
-// limit in time, not "while a ramp moves": a host that automates OUTPUT keeps that ramp moving for as long as it likes.)
-// COMPRESS IN switched in the same call has its own way of keeping reduction and make-up together (nextMakeUp).
-void Engine::armLimiterRelease (bool compSwitched) noexcept
+// LIMIT IN or COMPRESS IN switched out lets go in 5 ms, GAIN, OUTPUT and MIX take 20 ms. Changed together (an A / B
+// switch, Undo), the reduction would be gone long before the level it was holding down is: a burst of up to 18 dB over
+// both settings. So the section then gives back only as many dB as the ramps have taken away so far, for the 20 ms they
+// last. (A limit in time, not "while a ramp moves": a host that automates OUTPUT keeps that ramp moving for as long as
+// it likes.) COMPRESS IN out takes the make-up along with the reduction by itself (nextMakeUp), and COMPRESS IN in
+// brings it: with those only a lower OUTPUT or MIX calls for this.
+void Engine::armRelease (bool limiterOut, bool compressorOut, bool compressorIn) noexcept
 {
-    if (compSwitched)
-        return;
     const bool outDown = output.isMoving() && output.getTarget() < output.getCurrent();
     const bool mixDown = mix.isMoving() && mix.getTarget() < mix.getCurrent();
     for (int c = 0; c < kMaxChannels; ++c)
     {
         const auto& m = makeUp[c];
-        const bool makeUpDown = makeUpIn ? m.ramp.isMoving() && m.ramp.getTarget() < m.gain
+        const bool makeUpDown = compressorOut || compressorIn ? false
+                              : makeUpIn ? m.ramp.isMoving() && m.ramp.getTarget() < m.gain
                                          : m.ramp.isMoving() || m.outShare > 0.0;
         if (outDown || mixDown || makeUpDown)
-            limRelease[c] = { lim[c].v1, gainToDb (m.gain), 0.0, releaseSamples };
+        {
+            auto& r = release[c];
+            const bool running = r.left > 0;        // (the other section went out a moment ago: it goes on)
+            r = { limiterOut || (running && r.lim0 > 0.0) ? lim[c].v1 : 0.0, compressorOut || (running && r.comp0 > 0.0) ? comp[c].v1 : 0.0,
+                  gainToDb (m.gain), 0.0, releaseSamples };
+        }
     }
     relOutDb0 = gainToDb (output.getCurrent());
     relMix0 = mix.getCurrent();
 }
 
-void Engine::paceLimiterRelease (int c, int h, double mixNow) noexcept
+void Engine::paceRelease (int c, int h, double mixNow) noexcept
 {
-    auto& r = limRelease[c];
+    auto& r = release[c];
     if (r.left <= 0 || --r.left <= 0)
         return;
     double down = std::max (0.0, r.makeUpDb0 - gainToDb (makeUp[c].gain))
@@ -405,7 +415,8 @@ void Engine::paceLimiterRelease (int c, int h, double mixNow) noexcept
     if (relMix0 > 0.0)
         down += std::max (0.0, gainToDb (relMix0 / std::max (mixNow, 1.0e-9)));
     r.taken = std::max (r.taken, down);       // (GAIN turned up again does not bring reduction back)
-    lim[c].v1 = std::max (lim[c].v1, r.v0 - r.taken);
+    lim[c].v1 = std::max (lim[c].v1, r.lim0 - r.taken);
+    comp[c].v1 = std::max (comp[c].v1, r.comp0 - r.taken);
 }
 
 void Engine::reset (const EngineSettings& s) noexcept
@@ -444,7 +455,7 @@ void Engine::resetChannel (int c) noexcept
     hfPole[c].reset();
     cPrev[c] = lPrev[c] = 0.0;
     lastCv[c] = lastLimCv[c] = 0.0;
-    limRelease[c] = {};
+    release[c] = {};
     std::fill (delayLine[c].begin(), delayLine[c].end(), 0.0);
     eA[c] = eB[c] = eI[c] = eY[c] = 0.0;
 }
@@ -600,8 +611,8 @@ void Engine::processInternal (double* const* ch, int nI) noexcept
             else
             {
                 stepSection (lim[c], 0.0, limKa, false, offK1, 0.0, 0.0);
-                paceLimiterRelease (c, h, mx);
             }
+            paceRelease (c, h, mx);
             cv[c] = std::max (comp[c].v1, lim[c].v1);
             compGrDb = std::max (compGrDb, comp[c].v1);
             limGrDb = std::max (limGrDb, lim[c].v1);

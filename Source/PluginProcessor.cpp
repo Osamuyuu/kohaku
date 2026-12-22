@@ -209,8 +209,7 @@ void KohakuAudioProcessor::resetState()
     dryPos = 0;
     avgSum[0] = avgSum[1] = 0.0;
     avgCount = 0;
-    lastSettings = readSettings();
-    engine.reset (lastSettings);
+    engine.reset (takeSettings());
     bypassRamp.setCurrentAndTarget (raw[rBypass]->load() > 0.5f ? 1.0 : 0.0);
     bypassSettled.store (raw[rBypass]->load() > 0.5f);
     audioSeen.store (false);
@@ -506,7 +505,10 @@ void KohakuAudioProcessor::undo()
             undoStack.pop_back();
         if (undoStack.empty())
             return;
+        // (taken off, not left for Redo to find: the host moving that control again would make it look undoable once
+        //  more, and the steps before it could not be reached while automation plays)
         target = undoStack.back();
+        undoStack.pop_back();
         if (changedSinceApply (cur))
             redoStack.clear();
         redoStack.push_back ({ cur, target.mask });

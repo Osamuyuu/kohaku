@@ -586,6 +586,27 @@ for name, sig, kw, switches in (
     for key, to in switches:
         both += change(1.5, key, to)
     c15.append((name, render("c15_both", sig, FS, par(**kw), both), render("c15_alone", sig, FS, par(**kw), change(1.5, "limIn", 0))))
+# ... COMPRESS IN out (with LIMIT IN out, or alone) together with a lower OUTPUT: a level-matched A / B against "everything
+# off". OUTPUT moves evenly in gain, in dB fastest at the end of its 20 ms, faster than the section lets go (5 ms): the
+# level may dip there for a few milliseconds.
+c15_off = []
+for name, sig, kw, switches in (
+        ("both sections out, GAIN 0, LEVEL -18, 1 kHz 0 dBFS: OUTPUT +12 -> -6", sine(FS, 1000, 3.0, 0.0),
+         dict(gain=0, level=0, limIn=1, output=12.0), [("compIn", 0), ("limIn", 0), ("output", -6.0)]),
+        ("both out, T -26, 4:1, GAIN +20, LEVEL -18, 1 kHz -10 dBFS: OUTPUT +6 -> -6", sine(FS, 1000, 3.0, -10.0),
+         dict(thresh=8, ratio=3, gain=10, level=0, limIn=1, output=6.0), [("compIn", 0), ("limIn", 0), ("output", -6.0)]),
+        ("both out, T -26, 4:1, GAIN +6, LEVEL -10, 1 kHz -6 dBFS: OUTPUT +8 -> 0", sine(FS, 1000, 3.0, -6.0),
+         dict(thresh=8, ratio=3, gain=3, level=16, limIn=1, output=8.0), [("compIn", 0), ("limIn", 0), ("output", 0.0)]),
+        ("COMPRESS IN out, T -26, 4:1, GAIN 0, 1 kHz -6 dBFS: OUTPUT +14 -> 0", sine(FS, 1000, 3.0, -6.0),
+         dict(thresh=8, ratio=3, gain=0, output=14.0), [("compIn", 0), ("output", 0.0)]),
+        ("COMPRESS IN out, T -26, 4:1, GAIN +6, 1 kHz -6 dBFS: OUTPUT +8 -> 0", sine(FS, 1000, 3.0, -6.0),
+         dict(thresh=8, ratio=3, gain=3, output=8.0), [("compIn", 0), ("output", 0.0)]),
+        ("COMPRESS IN out, T -26, 4:1, GAIN +20, 1 kHz -20 dBFS: OUTPUT 0 -> -6", sine(FS, 1000, 3.0, -20.0),
+         dict(thresh=8, ratio=3, gain=10, output=0.0), [("compIn", 0), ("output", -6.0)])):
+    both = []
+    for key, to in switches:
+        both += change(1.5, key, to)
+    c15_off.append((name, render("c15_off", sig, FS, par(**kw), both)))
 # ... COMPRESS IN out and LIMIT IN out one block of 64 samples apart
 c15_split = render("c15_split", sine(FS, 1000, 3.0, -10.0), FS, par(thresh=8, ratio=3, gain=10, level=0, limIn=1),
                    ["--block", "64"] + change(1.5, "compIn", 0) + change(1.5 + 64.0 / FS, "limIn", 0))
@@ -800,6 +821,11 @@ for name, k_both, k_alone in c15:
     check(f"C15 {name}, with LIMIT IN out: the level goes from {before:.2f} to {after:.2f} dBFS no further over both than LIMIT IN out "
           f"alone goes over its new level (+0.2 dB), and not more than 0.5 dB under either", over <= allowed and under <= 0.5,
           f"above {over:+.2f} dB (alone {hi1 - after1:+.2f}), below {under:+.2f} dB")
+for name, k in c15_off:
+    before, after, hi, lo = switch_path(k)
+    over, under = hi - max(before, after), min(before, after) - lo
+    check(f"C15 {name}: from {before:.2f} to {after:.2f} dBFS, no more than 0.5 dB over and 3.5 dB under both", over <= 0.5 and under <= 3.5,
+          f"above {over:+.2f} dB, below {under:+.2f} dB")
 before, after, hi, lo = switch_path(c15_split)
 check("C15 COMPRESS IN out, LIMIT IN out 64 samples later (GAIN +20): no more than 0.5 dB over either level", hi - max(before, after) <= 0.5,
       f"above {hi - max(before, after):+.2f} dB, below {min(before, after) - lo:+.2f} dB")
