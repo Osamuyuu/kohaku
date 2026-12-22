@@ -31,23 +31,26 @@ double kneeGr (double e, double R, double K) noexcept
 }
 
 // u = x + m * (tanh (x + b) - tb) / s2. f' >= 1, so every step is defined. The start is the small-signal answer
-// plus its first correction, kept between G u and u.
+// plus its first correction, kept between G u and u. The error after a step of dx is less than dx^2 (|f'' / 2 f'| =
+// m |tanh| sech^2 / (s2 + m sech^2) < 1), so the loop ends as soon as that is under 1e-10 of x, without the further
+// step that would only confirm it.
 double solveBridge (double u, double m, double tb, double s2, double b, int* iterations) noexcept
 {
     const double G = 1.0 / (1.0 + m);
     const double x0 = G * u;
     double x = x0 + (1.0 - G) * (tb * x0 * x0 + x0 * x0 * x0 * (1.0 / 3.0));
     x = u >= 0.0 ? std::clamp (x, x0, u) : std::clamp (x, u, x0);
+    const double k = m / s2;
     int it = 0;
     while (it < 8)
     {
         ++it;
         const double t = std::tanh (x + b);
-        const double f = x + m * (t - tb) / s2 - u;
-        const double fp = 1.0 + m * (1.0 - t * t) / s2;
+        const double f = x + k * (t - tb) - u;
+        const double fp = 1.0 + k * (1.0 - t * t);
         const double dx = f / fp;
         x -= dx;
-        if (std::abs (dx) <= 1.0e-10 * std::abs (x) + 1.0e-18)
+        if (dx * dx <= 1.0e-10 * std::abs (x) + 1.0e-18)
             break;
     }
     if (iterations != nullptr)
@@ -203,7 +206,7 @@ double ClassAStage::shape (double u) noexcept
     const double t = u * (u >= 0.0 ? 0.5 : -1.0);   // 1 / kp, 1 / kn: kp = 2, kn = 1 (the negative side clips first)
     const double t2 = t * t, t6 = t2 * t2 * t2;
     return t6 < 1.0e-4 ? u * (1.0 - t6 / 6.0 + t6 * t6 * (7.0 / 72.0))
-                       : u / std::sqrt (std::cbrt (1.0 + t6));
+                       : u * std::exp (std::log (1.0 + t6) * (-1.0 / 6.0));     // (1 + t6)^(-1/6)
 }
 
 double ClassAStage::process (double x, double d, double wn) noexcept
@@ -244,6 +247,8 @@ void Engine::prepare (double hostRate, int f, int numChannels, int maxBlockSize,
     maxBlock = std::max (1, maxBlockSize);
     driveNow.assign ((size_t) maxBlock, 1.0);
     satNow.assign ((size_t) maxBlock, 1.0);
+    outNow.assign ((size_t) maxBlock, 1.0);
+    releaseSamples = std::max (1, (int) std::lround (kRampSeconds * fsI));
 
     for (int c = 0; c < kMaxChannels; ++c)
     {
@@ -314,6 +319,7 @@ void Engine::updateCoefficients() noexcept
 
 void Engine::set (const EngineSettings& s) noexcept
 {
+    const bool limiterOut = st.limIn && ! s.limIn, compSwitched = s.compIn != makeUpIn;
     st = s;
     updateCoefficients();
     drive.setTarget (dbToGain (std::clamp (st.driveDb, kDriveMinDb, kDriveMaxDb)));
@@ -358,6 +364,48 @@ void Engine::set (const EngineSettings& s) noexcept
         for (auto& m : makeUp)
             m.ramp.setTarget (target);
     }
+
+    if (st.limIn)
+        for (auto& r : limRelease)
+            r.left = 0;
+    else if (limiterOut)
+        armLimiterRelease (compSwitched);
+}
+
+// LIMIT IN switched out lets go in 5 ms, GAIN, OUTPUT and MIX take 20 ms. Changed together (an A / B switch, Undo),
+// the limiter would be gone long before the level it was holding down is: a burst of up to 18 dB over both settings.
+// So the limiter then gives back only as many dB as the ramps have taken away so far, for the 20 ms they last. (A
+// limit in time, not "while a ramp moves": a host that automates OUTPUT keeps that ramp moving for as long as it likes.)
+// COMPRESS IN switched in the same call has its own way of keeping reduction and make-up together (nextMakeUp).
+void Engine::armLimiterRelease (bool compSwitched) noexcept
+{
+    if (compSwitched)
+        return;
+    const bool outDown = output.isMoving() && output.getTarget() < output.getCurrent();
+    const bool mixDown = mix.isMoving() && mix.getTarget() < mix.getCurrent();
+    for (int c = 0; c < kMaxChannels; ++c)
+    {
+        const auto& m = makeUp[c];
+        const bool makeUpDown = makeUpIn ? m.ramp.isMoving() && m.ramp.getTarget() < m.gain
+                                         : m.ramp.isMoving() || m.outShare > 0.0;
+        if (outDown || mixDown || makeUpDown)
+            limRelease[c] = { lim[c].v1, gainToDb (m.gain), 0.0, releaseSamples };
+    }
+    relOutDb0 = gainToDb (output.getCurrent());
+    relMix0 = mix.getCurrent();
+}
+
+void Engine::paceLimiterRelease (int c, int h, double mixNow) noexcept
+{
+    auto& r = limRelease[c];
+    if (r.left <= 0 || --r.left <= 0)
+        return;
+    double down = std::max (0.0, r.makeUpDb0 - gainToDb (makeUp[c].gain))
+                + std::max (0.0, relOutDb0 - gainToDb (outNow[(size_t) h]));
+    if (relMix0 > 0.0)
+        down += std::max (0.0, gainToDb (relMix0 / std::max (mixNow, 1.0e-9)));
+    r.taken = std::max (r.taken, down);       // (GAIN turned up again does not bring reduction back)
+    lim[c].v1 = std::max (lim[c].v1, r.v0 - r.taken);
 }
 
 void Engine::reset (const EngineSettings& s) noexcept
@@ -396,6 +444,7 @@ void Engine::resetChannel (int c) noexcept
     hfPole[c].reset();
     cPrev[c] = lPrev[c] = 0.0;
     lastCv[c] = lastLimCv[c] = 0.0;
+    limRelease[c] = {};
     std::fill (delayLine[c].begin(), delayLine[c].end(), 0.0);
     eA[c] = eB[c] = eI[c] = eY[c] = 0.0;
 }
@@ -490,6 +539,7 @@ void Engine::processInput (double* const* ch, int n) noexcept
         const double d = drive.next(), wn = sat.next();
         driveNow[(size_t) i] = d;
         satNow[(size_t) i] = wn;
+        outNow[(size_t) i] = output.next();
         for (int c = 0; c < nCh; ++c)
         {
             double x = std::clamp (ch[c][i], -kWetLimit, kWetLimit);
@@ -550,6 +600,7 @@ void Engine::processInternal (double* const* ch, int nI) noexcept
             else
             {
                 stepSection (lim[c], 0.0, limKa, false, offK1, 0.0, 0.0);
+                paceLimiterRelease (c, h, mx);
             }
             cv[c] = std::max (comp[c].v1, lim[c].v1);
             compGrDb = std::max (compGrDb, comp[c].v1);
@@ -609,7 +660,7 @@ void Engine::processOutput (double* const* ch, int n) noexcept
     for (int i = 0; i < n; ++i)
     {
         const double d = driveNow[(size_t) i], wn = satNow[(size_t) i];
-        const double og = output.next();
+        const double og = outNow[(size_t) i];
         for (int c = 0; c < nCh; ++c)
         {
             double x = dcOut[c].process (ch[c][i]);

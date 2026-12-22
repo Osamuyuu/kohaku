@@ -278,6 +278,8 @@ private:
     void stepSection (Section&, double D, double ka, bool autoRec, double k1, double k2, double ks) noexcept;
     void updateCoefficients() noexcept;
     double nextMakeUp (int c, double cvNow, double limCvNow) noexcept;
+    void armLimiterRelease (bool compSwitched) noexcept;
+    void paceLimiterRelease (int c, int h, double mixNow) noexcept;
     double compShareOf (int c) const noexcept;
 
     double fs = 48000.0, fsI = 192000.0;
@@ -290,6 +292,7 @@ private:
     Iron ironIn[kMaxChannels], ironOut[kMaxChannels];
     Ramp drive, sat, output;
     std::vector<double> driveNow, satNow;   // per host sample of the block (used again at the internal rate and after it)
+    std::vector<double> outNow;             // OUTPUT's gain, the same way
 
     // internal rate
     OnePoleHighPass slowHp[kMaxChannels];
@@ -317,6 +320,16 @@ private:
     bool makeUpIn = true;                      // COMPRESS IN as the make-up last saw it
     bool makeUpLimIn = false;                  // LIMIT IN when COMPRESS IN last switched
     double makeUpTargetDb = 0.0;
+    /** LIMIT IN switched out together with a lower GAIN, OUTPUT or MIX (see armLimiterRelease). */
+    struct LimiterRelease
+    {
+        double v0 = 0.0, makeUpDb0 = 0.0;      // the limiter's reduction and the make-up (dB) at the switch
+        double taken = 0.0;                    // dB the ramps have taken away since
+        int left = 0;                          // internal samples to go; 0 = not paced
+    };
+    LimiterRelease limRelease[kMaxChannels];
+    double relOutDb0 = 0.0, relMix0 = 1.0;     // OUTPUT (dB) and MIX at that switch
+    int releaseSamples = 1;                    // the 20 ms the ramps take, at the internal rate
     // the reduction the bridge applies and the limiter's own part of it (linked, dB), last sample
     double lastCv[kMaxChannels] {}, lastLimCv[kMaxChannels] {};
     std::vector<double> delayLine[kMaxChannels];

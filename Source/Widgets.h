@@ -15,7 +15,8 @@ int getRedrawCount() noexcept;
 
 //==============================================================================
 /** A knob with detents: THRESHOLD, RATIO, RECOVERY, GAIN, LEVEL. Click a number or a dot = that position; drag
-    up or right = more (one position per few pixels); wheel = one position per notch; double-click the cap = the
+    up or right = more (one position per few pixels); wheel = one position per notch (the parts of a notch a
+    touchpad or a fine wheel sends add up); double-click the cap = the
     default. The numbers by it are engraved on the panel; this draws the cap and the dots. */
 class SteppedKnob : public juce::Component
 {
@@ -62,7 +63,9 @@ private:
     int knob = 0, n = 2, index = 0, downIndex = 0;
     float shownDeg = 0.0f, speedDegPerS = 0.0f;
     bool animate = true, moved = false, gestureOpen = false;
-    float wheelSum = 0.0f;
+    float wheelSum = 0.0f;                // trackpad (macOS)
+    int wheelUnits = 0;                   // Windows: messages smaller than a notch, in WHEEL_DELTA units (120 = a notch)
+    juce::int64 lastWheelMs = 0;
     juce::ParameterAttachment attachment;
 };
 
@@ -75,10 +78,13 @@ public:
     ContinuousKnob (juce::AudioProcessorValueTreeState&, int knob);
     ~ContinuousKnob() override;
 
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    static constexpr float kFineDrag = 0.1f;      // Ctrl / Cmd + drag: a tenth of the movement
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
     static juce::Rectangle<int> boundsFor (int knob);
@@ -88,6 +94,7 @@ public:
 private:
     juce::RangedAudioParameter* param = nullptr;
     bool dragging = false;
+    juce::Point<float> lastPos, fedPos;           // the mouse, and the position the slider is handed instead
     std::unique_ptr<juce::SliderParameterAttachment> attachment;
 };
 
@@ -101,12 +108,16 @@ public:
     void paint (juce::Graphics&) override;
     void applyThemeColours();
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    /** Shows the parameter's value; not while one is being typed (that would close the box and lose what is typed):
+        then the editor's next tick after the typing does it (refreshIfStale). */
     void refresh();
+    void refreshIfStale() { if (stale && ! isBeingEdited()) refresh(); }
 
     std::function<void()> onEdited;
 
 private:
     juce::RangedAudioParameter* param = nullptr;
+    bool stale = false;
     juce::ParameterAttachment attachment;
 };
 

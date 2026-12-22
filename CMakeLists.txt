@@ -6,7 +6,7 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 endif()
 
-project(Kohaku VERSION 1.0.0)
+project(Kohaku VERSION 1.0.1)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -105,6 +105,9 @@ if(KOHAKU_BUILD_TOOLS)
 
     juce_add_console_app(KohakuUiShot PRODUCT_NAME "KohakuUiShot")
     target_sources(KohakuUiShot PRIVATE tools/KohakuUiShot.cpp ${KOHAKU_SOURCES})
+    if(WIN32)
+        target_sources(KohakuUiShot PRIVATE tools/KohakuHostArgs.cpp)
+    endif()
     target_compile_definitions(KohakuUiShot PRIVATE "JucePlugin_Name=\"Kohaku\"" "JucePlugin_VersionString=\"${PROJECT_VERSION}\""
                                JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_MODAL_LOOPS_PERMITTED=1)
     target_compile_options(KohakuUiShot PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)

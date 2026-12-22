@@ -10,6 +10,8 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <string>
+#include <vector>
 
 #include "../Source/PluginEditor.h"
 #include "../Source/PluginProcessor.h"
@@ -19,20 +21,31 @@ using namespace kohaku;
 
 static void say (const String& s) { std::cout << s.toStdString() << std::endl; }
 
+#if JUCE_WINDOWS
+std::vector<std::string> kohakuHostArguments();   // tools/KohakuHostArgs.cpp: the command line as UTF-8 (main()'s argv is in the system code page)
+#endif
+
 // the processors' clock in these tests: it moves only when a test moves it
 static uint32 fakeMs = 5000000;
 static uint32 fakeClock() { return fakeMs; }
 
 static Image snapshot (Component& c) { return c.createComponentSnapshot (c.getLocalBounds(), true, 1.0f); }
 
-static void savePng (const Image& img, const File& f)
+static bool savePng (const Image& img, const File& f)
 {
     FileOutputStream os (f);
+    if (! os.openedOk())
+        return false;
     os.setPosition (0);
     os.truncate();
     PNGImageFormat png;
-    png.writeImageToStream (img, os);
+    if (! png.writeImageToStream (img, os))
+        return false;
+    os.flush();
+    if (os.getStatus().failed())
+        return false;
     say ("wrote " + f.getFullPathName() + " (" + String (img.getWidth()) + "x" + String (img.getHeight()) + ")");
+    return true;
 }
 
 // Music-like test signal: a low note, a voice-like tone with syllables, louder phrases; channels a little apart.
@@ -65,6 +78,22 @@ struct GestureCounter : AudioProcessorParameter::Listener
     int begun = 0, ended = 0;
     void parameterValueChanged (int, float) override {}
     void parameterGestureChanged (int, bool starting) override { (starting ? begun : ended)++; }
+};
+
+/** Counts how often the host is told that the saved state has changed (what is saved but is no parameter). */
+struct HostListener : AudioProcessorListener
+{
+    int stateChanges = 0;
+    void audioProcessorParameterChanged (AudioProcessor*, int, float) override {}
+    void audioProcessorChanged (AudioProcessor*, const ChangeDetails& d) override { if (d.nonParameterStateChanged) ++stateChanges; }
+};
+
+/** Runs something whenever one parameter changes, from inside the change. */
+struct OnChange : AudioProcessorParameter::Listener
+{
+    std::function<void()> run;
+    void parameterValueChanged (int, float) override { if (run) run(); }
+    void parameterGestureChanged (int, bool) override {}
 };
 
 static void collectLabels (Component& c, Array<Label*>& out)
@@ -105,12 +134,20 @@ static int brandHits (const String& text)
     return n;
 }
 
-int main (int argc, char* argv[])
+int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
-    if (argc < 2) { say ("usage: KohakuUiShot out_prefix [settle ms]"); return 1; }
-    const String prefix (argv[1]);
-    const int settleMs = argc > 2 ? jmax (1, String (argv[2]).getIntValue()) : 60;
+    StringArray args;
+   #if JUCE_WINDOWS
+    for (const auto& s : kohakuHostArguments())
+        args.add (String::fromUTF8 (s.c_str()));
+   #else
+    for (int i = 0; i < argc; ++i)
+        args.add (String::fromUTF8 (argv[i]));
+   #endif
+    if (args.size() < 2) { say ("usage: KohakuUiShot out_prefix [settle ms]"); return 1; }
+    const String prefix (args[1]);
+    const int settleMs = args.size() > 2 ? jmax (1, args[2].getIntValue()) : 60;
 
     // the settings the test saves go to a temp file, not to the user's real settings
     const File realSettings = ThemeManager::getSettingsFile();
@@ -502,6 +539,108 @@ int main (int argc, char* argv[])
         s2->getStateInformation (after);
         check1 ("K4 20 blocks of random bytes and a state of another kind change nothing", before == after);
     }
+    // K4 a state (or a host) with NaN for a value: the default is taken, there is sound, and nothing passes the NaN on
+    {
+        auto p = makeProc (block, nullptr);
+        MemoryBlock mb;
+        p->getStateInformation (mb);
+        auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        int planted = 0;
+        for (auto* e : xml->getChildByName ("KOHAKU")->getChildWithTagNameIterator ("PARAM"))
+            if (StringArray { pid::drive, pid::mix, pid::output, pid::compThresh }.contains (e->getStringAttribute ("id")))
+            {
+                e->setAttribute ("value", "nan");
+                ++planted;
+            }
+        auto* compare = xml->getChildByName ("Compare");
+        auto* slotB = compare->createNewChildElement ("Slot");
+        slotB->setAttribute ("index", 1);
+        slotB->setAttribute (pid::mix, "nan");
+        slotB->setAttribute (pid::drive, "nan");
+        slotB->setAttribute (pid::compThresh, 3.0);
+        AudioProcessor::copyXmlToBinary (*xml, mb);
+        check ("K4 a state with NaN for four parameters and in slot B (values planted)", (float) planted, 4.0f, 0.0f);
+        auto peakAfter = [&] (KohakuAudioProcessor& q)
+        {
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer m;
+            for (int k = 0; k < 20; ++k)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        buf.setSample (c, i, 0.25f * (float) std::sin (0.05 * (k * block + i)));
+                fakeMs += 11;
+                q.processBlock (buf, m);
+            }
+            return buf.getMagnitude (0, block);
+        };
+        p->setStateInformation (mb.getData(), (int) mb.getSize());
+        auto text = [&] (const String& id) { return p->apvts.getParameter (id)->getCurrentValueAsText(); };
+        checkText ("K4 ... the four parameters are at their defaults", text (pid::drive) + ", " + text (pid::mix) + ", " + text (pid::output) + ", " + text (pid::compThresh),
+                   "0.0 dB, 100 %, 0.0 dB, -18 dBFS");
+        check1 ("K4 ... there is sound", peakAfter (*p) > 0.1f);
+        p->setActiveSlot (1);
+        checkText ("K4 ... slot B: defaults for the NaNs, its own threshold", text (pid::drive) + ", " + text (pid::mix) + ", " + text (pid::compThresh), "0.0 dB, 100 %, -36 dBFS");
+        check1 ("K4 ... and sound", peakAfter (*p) > 0.05f);
+        MemoryBlock again;
+        p->getStateInformation (again);
+        check1 ("K4 ... the state saved again holds no NaN",
+                ! AudioProcessor::getXmlFromBinary (again.getData(), (int) again.getSize())->toString().containsIgnoreCase ("nan"));
+        for (const auto& id : { pid::drive, pid::mix, pid::output })
+            p->apvts.getParameter (id)->setValue (std::numeric_limits<float>::quiet_NaN()),
+            p->apvts.getRawParameterValue (id)->store (std::numeric_limits<float>::quiet_NaN());
+        check1 ("K4 a host setting NaN itself: still sound", peakAfter (*p) > 0.05f);
+    }
+    // K15 an A / B switch writes its parameters one after the other. A block that is processed in the middle of it (by
+    // the audio thread; here, to the same effect every time, from inside the first change) still has the old settings
+    // whole: the output is that of the same block processed just before the switch.
+    {
+        std::vector<float> outputs[2];
+        for (int way = 0; way < 2; ++way)
+        {
+            auto p = makeProc (block, nullptr);
+            for (const auto& [id, v] : std::initializer_list<std::pair<String, float>> { { pid::compGain, 5.0f }, { pid::limIn, 1.0f }, { pid::limLevel, 0.0f }, { pid::output, 3.0f } })
+                setRaw (*p, id, v);
+            p->setActiveSlot (1);
+            for (const auto& [id, v] : std::initializer_list<std::pair<String, float>> { { pid::compIn, 0.0f }, { pid::compGain, 0.0f }, { pid::limIn, 0.0f }, { pid::output, -3.0f } })
+                setRaw (*p, id, v);
+            p->setActiveSlot (0);
+            int pos = 0;
+            auto feed = [&] (int blocks)
+            {
+                AudioBuffer<float> buf (2, block);
+                MidiBuffer m;
+                for (int k = 0; k < blocks; ++k)
+                {
+                    for (int i = 0; i < block; ++i, ++pos)
+                        for (int c = 0; c < 2; ++c)
+                            buf.setSample (c, i, 0.4f * (float) std::sin (0.13 * pos));
+                    fakeMs += 11;
+                    p->processBlock (buf, m);
+                    for (int i = 0; i < block; ++i)
+                        outputs[way].push_back (buf.getSample (0, i));
+                }
+            };
+            feed (60);
+            OnChange onChange;
+            int inside = 0;
+            if (way == 0)
+                onChange.run = [&] { if (inside++ == 0) feed (1); };
+            else
+                feed (1);
+            p->apvts.getParameter (pid::compIn)->addListener (&onChange);
+            p->setActiveSlot (1);
+            p->apvts.getParameter (pid::compIn)->removeListener (&onChange);
+            if (way == 0)
+                check ("K15 A / B switch: one block processed between two of its parameter changes", (float) jmin (inside, 1), 1.0f, 0.0f);
+            feed (20);
+        }
+        float diff = 0.0f;
+        for (size_t i = 0; i < outputs[0].size(); ++i)
+            diff = jmax (diff, std::abs (outputs[0][i] - outputs[1][i]));
+        check1 ("K15 ... equally long outputs", outputs[0].size() == outputs[1].size());
+        check ("K15 ... that block has the settings from before the switch, whole (max difference)", diff, 0.0f, 0.0f);
+    }
 
     //==========================================================================================================
     auto proc = makeProc (block, nullptr);
@@ -619,7 +758,13 @@ int main (int argc, char* argv[])
         check ("U14 at rest (no audio): redraws of moving parts in 100 ticks", (float) (getRedrawCount() - before), 0.0f, 0.0f);
         check1 ("first open: Sakura theme", currentTheme() == ThemeId::Sakura);
         check1 ("first open: Undo and Redo greyed out", ! view->undoButton.isEnabled() && ! view->redoButton.isEnabled());
-        checkText ("version in the hint bar", view->versionLabel.getText(), "Kohaku 1.0.0");
+        checkText ("version in the hint bar", view->versionLabel.getText(), "Kohaku " JucePlugin_VersionString);
+        // nothing in the window keeps the keyboard after a click (Enter would press a button instead of reaching the host)
+        int keep = 0;
+        for (auto* c : view->getChildren())
+            if (c->getWantsKeyboardFocus())
+                ++keep;
+        check ("no button, knob, lever or well wants the keyboard focus", (float) keep, 0.0f, 0.0f);
         checkText ("first open: default hint", view->hintLabel.getText(), MainView::defaultHint());
     }
     for (auto* k : view->stepped)
@@ -909,6 +1054,33 @@ int main (int argc, char* argv[])
             for (int j = 0; j < 3; ++j)
                 wheelRaw (kn, 0.1f, true);
             check ("U3 " + nm + ": a trackpad's 3 x 0.1: one position", get (s.paramID), 3.0f, 0.0f);
+           #if JUCE_WINDOWS
+            // Windows hands a touchpad's scroll and a fine wheel's on as many messages under one notch (120 units;
+            // JUCE: 0.5 * units / 256 each): together a notch = one position
+            auto units = [&] (int u) { wheelRaw (kn, 0.5f * (float) u / 256.0f); };
+            setP (s.paramID, 2.0f);
+            fakeMs += 1000;
+            units (120);
+            check ("U3 " + nm + ": one message of a whole notch: one position", get (s.paramID), 3.0f, 0.0f);
+            setP (s.paramID, 2.0f);
+            for (int j = 0; j < 9; ++j)
+                units (12);
+            check ("U3 " + nm + ": nine tenths of a notch: nothing yet", get (s.paramID), 2.0f, 0.0f);
+            units (12);
+            check ("U3 " + nm + ": the tenth: one position", get (s.paramID), 3.0f, 0.0f);
+            for (int j = 0; j < 5; ++j)
+                units (12);
+            for (int j = 0; j < 9; ++j)
+                units (-12);
+            check ("U3 " + nm + ": half a notch up, then nine tenths down: nothing", get (s.paramID), 3.0f, 0.0f);
+            units (-12);
+            check ("U3 " + nm + ": ... the tenth down: one position down", get (s.paramID), 2.0f, 0.0f);
+            units (60);
+            clock += 2000;
+            units (60);
+            check ("U3 " + nm + ": half a notch, two seconds later another half: a new scroll, nothing", get (s.paramID), 2.0f, 0.0f);
+            clock += 2000;
+           #endif
             doubleClickRaw (kn, kn.capCentre());
             check ("U3 " + nm + ": double-click = the default", get (s.paramID), (float) s.defaultIndex, 0.0f);
         }
@@ -994,6 +1166,71 @@ int main (int argc, char* argv[])
         check ("U4 RECOVERY well typed 'auto 2'", get (pid::compRecovery), (float) kAuto2, 0.0f);
         typeInto (view->wellFor (kCompRecKnob), "x");
         check ("U4 RECOVERY well typed 'x': unchanged", get (pid::compRecovery), (float) kAuto2, 0.0f);
+        // LEVEL and THRESHOLD have negative positions only: a number without its minus sign means the negative one.
+        // RECOVERY takes seconds with their unit
+        typeInto (tw, "24");
+        checkText ("U4 THRESHOLD well typed 24", tw.getText(), "-24 dBFS");
+        typeInto (view->wellFor (kLevelKnob), "10");
+        checkText ("U4 LEVEL well typed 10", view->wellFor (kLevelKnob).getText(), "-10.0 dBFS");
+        typeInto (view->wellFor (kCompRecKnob), "1.5 s");
+        checkText ("U4 RECOVERY well typed '1.5 s'", view->wellFor (kCompRecKnob).getText(), "1500 ms");
+        typeInto (view->wellFor (kLimRecKnob), "0.2s");
+        checkText ("U4 limiter RECOVERY well typed '0.2s'", view->wellFor (kLimRecKnob).getText(), "200 ms");
+        setP (pid::limLevel, (float) kDefaultLimLevel);
+        setP (pid::limRecovery, (float) kAuto1);
+        // automation moves the parameter while a value for it is being typed: the box stays open and the typed value counts
+        {
+            mw.showEditor();
+            if (auto* te = mw.getCurrentTextEditor())
+                te->setText ("42", false);
+            setP (pid::mix, 80.0f);
+            tickView (16.7);
+            check1 ("U4 MIX moved by the host while a value is typed: the text box stays", mw.isBeingEdited() && mw.getCurrentTextEditor()->getText() == "42");
+            mw.hideEditor (false);
+            check ("U4 ... Enter: the typed value", get (pid::mix), 42.0f, 0.01f);
+            checkText ("U4 ... in the well", mw.getText(), "42 %");
+            mw.showEditor();
+            if (auto* te = mw.getCurrentTextEditor())
+                te->setText ("13", false);
+            setP (pid::mix, 70.0f);
+            mw.hideEditor (true);      // Esc
+            tickView (16.7);
+            check ("U4 ... Esc: the host's value stays", get (pid::mix), 70.0f, 0.01f);
+            checkText ("U4 ... and is shown", mw.getText(), "70 %");
+            setP (pid::mix, 60.0f);
+        }
+        // Ctrl (Cmd on a Mac) + drag: a tenth of the movement, however the mouse delivers it; the key pressed in the
+        // middle of a drag slows it from there on without a jump
+        for (int k = 0; k < kNumContKnobs; ++k)
+        {
+            auto& kn = *view->continuous[k];
+            const String id = continuousSpec (k).paramID, nm = "U4 " + continuousSpec (k).caption;
+            const ModifierKeys fine (ModifierKeys::leftButtonModifier | ModifierKeys::commandModifier);
+            auto prop = [&] { return param (id)->getValue(); };
+            auto dragUp = [&] (int events, float px, std::function<ModifierKeys (int)> mods)
+            {
+                param (id)->setValueNotifyingHost (0.3f);
+                const float from = prop();
+                const auto a = centreOf (kn);
+                kn.mouseDown (mk (kn, a, a, 1, false, mods (0)));
+                float largest = 0.0f, last = from;
+                for (int j = 1; j <= events; ++j)
+                {
+                    kn.mouseDrag (mk (kn, a + Point<float> (0.0f, -px * (float) j), a, 1, true, mods (j)));
+                    largest = jmax (largest, std::abs (prop() - last));
+                    last = prop();
+                }
+                kn.mouseUp (mk (kn, a + Point<float> (0.0f, -px * (float) events), a, 1, true, mods (events)));
+                return std::pair<float, float> { prop() - from, largest };
+            };
+            check (nm + ": drag of 40 px: 40 / 250 of the travel", dragUp (8, 5.0f, [&] (int) { return left; }).first, 0.16f, 0.004f);
+            check (nm + ": the same with Ctrl / Cmd: a tenth of it", dragUp (8, 5.0f, [&] (int) { return fine; }).first, 0.016f, 0.004f);
+            check (nm + ": ... in 40 events of one pixel", dragUp (40, 1.0f, [&] (int) { return fine; }).first, 0.016f, 0.004f);
+            const auto mid = dragUp (40, 1.0f, [&] (int j) { return j <= 20 ? left : fine; });
+            check (nm + ": 20 px, then 20 px with the key pressed", mid.first, 0.088f, 0.004f);
+            check1 (nm + ": ... and no jump on the way (largest step " + String (mid.second, 4) + ")", mid.second <= 0.008f);
+        }
+        fakeMs += 1000;
         for (int k = 0; k < kNumContKnobs; ++k)
         {
             auto& kn = *view->continuous[k];
@@ -1083,6 +1320,36 @@ int main (int argc, char* argv[])
         simMs = t0 + 1501.0;
         view->tick (simMs);
         check1 ("U6 OVER at 1501 ms: falling (" + String (view->overLamp.getBrightness(), 3) + ")", view->overLamp.getBrightness() < 1.0f);
+        // a window that is opened later does not show what happened before as happening now
+        {
+            auto po = makeProc (block, nullptr);
+            AudioBuffer<float> buf (2, block);
+            MidiBuffer m;
+            auto tone = [&] (float amp)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        buf.setSample (c, i, amp * (float) std::sin (0.1 * i));
+                fakeMs += 11;
+                po->processBlock (buf, m);
+            };
+            setRaw (*po, pid::output, 12.0f);
+            for (int k = 0; k < 20; ++k)
+                tone (0.9f);
+            check1 ("U6 the output was over 0 dBFS before the window opened (" + String (po->outPeak.load(), 2) + ")", po->outPeak.load() > 1.0f);
+            std::unique_ptr<AudioProcessorEditor> eo (po->createEditorIfNeeded());
+            auto& vo = dynamic_cast<KohakuAudioProcessorEditor*> (eo.get())->getView();
+            vo.useManualClockForTesting();
+            for (int k = 1; k <= 3; ++k)
+                vo.tick (1000.0 + 16.7 * k);
+            check1 ("U6 ... the window opens with OVER, HEAT and COMPRESS dark and the needles at rest",
+                    vo.overLamp.getTarget() == 0.0f && vo.overLamp.getBrightness() == 0.0f && vo.heatLamp.getTarget() == 0.0f
+                        && vo.compLamp.getTarget() == 0.0f && vo.getShownGr (0) == 0.0f);
+            tone (0.9f);
+            vo.tick (1100.0);
+            check ("U6 ... the next block over 0 dBFS lights OVER", vo.overLamp.getTarget(), 1.0f, 0.0f);
+            po->editorBeingDeleted (eo.get());
+        }
         // bypassed: the working lamps go out; the lever lamps follow their switches
         setP (pid::compThresh, 0.0f);
         runAudio (1.0);
@@ -1299,10 +1566,15 @@ int main (int argc, char* argv[])
     // ================================================================ U11 Undo / Redo
     say ("Undo / Redo:");
     {
-        while (proc->canUndo())
-            proc->undo();
-        for (auto* p : proc->getParameters())
-            p->setValueNotifyingHost (p->getDefaultValue());
+        // (Undo leaves alone what setP, the stand-in for host automation, has moved: that is put back by hand)
+        auto undoAll = [&]
+        {
+            while (proc->canUndo())
+                proc->undo();
+            for (auto* p : proc->getParameters())
+                p->setValueNotifyingHost (p->getDefaultValue());
+        };
+        undoAll();
         fakeMs += 10000;
         auto& mixWell = view->continuousWell (kMixKnob);
         // Each way of changing a setting is one undo step, and Undo works the moment the edit ends (no message loop,
@@ -1383,8 +1655,7 @@ int main (int argc, char* argv[])
             fakeMs += gap;
             clickRaw (rk, rk.labelCentre (4));
             check ("two clicks on RATIO " + String ((int) gap) + " ms apart: undo steps", (float) (proc->getHistorySizeForTesting() - steps), gap < 400 ? 1.0f : 2.0f, 0.0f);
-            while (proc->canUndo())
-                proc->undo();
+            undoAll();
         }
         // a run of wheel notches 0.1 s apart = one step; one 0.4 s after the last = a second
         {
@@ -1407,8 +1678,64 @@ int main (int argc, char* argv[])
             check ("  first Undo: after four notches", get (pid::limLevel), 9.0f, 0.0f);
             proc->undo();
             check ("  second Undo: before them", get (pid::limLevel), 5.0f, 0.0f);
-            while (proc->canUndo())
-                proc->undo();
+            undoAll();
+        }
+        // what the host moves belongs to no step: Undo and Redo leave it alone, reach the steps before it, and Redo
+        // stays there (a new instance each)
+        {
+            auto ph = makeProc (block, nullptr);
+            GestureCounter threshGestures;
+            ph->apvts.getParameter (pid::compThresh)->addListener (&threshGestures);
+            HostListener host;
+            ph->addListener (&host);
+            std::unique_ptr<AudioProcessorEditor> eh (ph->createEditorIfNeeded());
+            auto& vh = dynamic_cast<KohakuAudioProcessorEditor*> (eh.get())->getView();
+            vh.useManualClockForTesting();
+            auto getH = [&] (const String& id) { auto* prm = ph->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
+            fakeMs += 1000;
+            typeInto (vh.continuousWell (kMixKnob), "50");
+            fakeMs += 1000;
+            typeInto (vh.continuousWell (kDriveKnob), "6");
+            setRaw (*ph, pid::compThresh, 3.0f);
+            vh.undoButton.onClick();
+            check ("two moves, then the host sets THRESHOLD; Undo: DRIVE back", getH (pid::drive), 0.0f, 0.001f);
+            check ("  ... THRESHOLD stays where the host put it", getH (pid::compThresh), 3.0f, 0.0f);
+            setRaw (*ph, pid::compThresh, 4.0f);
+            vh.refreshButtons();
+            check1 ("  the host goes on: Redo and Undo stay lit", vh.redoButton.isEnabled() && vh.undoButton.isEnabled());
+            vh.undoButton.onClick();
+            check ("  second Undo reaches the first move (MIX)", getH (pid::mix), 100.0f, 0.001f);
+            check1 ("  ... nothing left to undo", ! vh.undoButton.isEnabled());
+            setRaw (*ph, pid::compThresh, 5.0f);
+            vh.redoButton.onClick();
+            setRaw (*ph, pid::compThresh, 6.0f);
+            vh.redoButton.onClick();
+            check ("  Redo twice, the host moving in between: MIX", getH (pid::mix), 50.0f, 0.001f);
+            check ("  ... DRIVE", getH (pid::drive), 6.0f, 0.001f);
+            check ("  ... THRESHOLD still the host's", getH (pid::compThresh), 6.0f, 0.0f);
+            check ("  no edit of THRESHOLD was sent to the host", (float) threshGestures.begun, 0.0f, 0.0f);
+            check ("  and none of this marked the saved state changed apart from its parameters", (float) host.stateChanges, 0.0f, 0.0f);
+            // a new move after an Undo: the Redo steps no longer follow
+            vh.undoButton.onClick();
+            fakeMs += 1000;
+            typeInto (vh.continuousWell (kOutputKnob), "2");
+            vh.refreshButtons();
+            check1 ("  Undo, then a new move: Redo is gone", ! vh.redoButton.isEnabled());
+            // the slots are saved with the project but are no parameters: the host is told
+            vh.copyButton.onClick();
+            check ("Copy to B: the host is told once that the project has changed", (float) host.stateChanges, 1.0f, 0.0f);
+            vh.bButton.onClick();
+            check ("  a switch to B with the same values: told", (float) host.stateChanges, 2.0f, 0.0f);
+            vh.bButton.onClick();
+            check ("  B clicked again: nothing changed, not told", (float) host.stateChanges, 2.0f, 0.0f);
+            vh.undoButton.onClick();
+            check ("  Undo of the switch: back on A (slot)", (float) ph->getActiveSlot(), 0.0f, 0.0f);
+            check ("  ... told", (float) host.stateChanges, 3.0f, 0.0f);
+            vh.redoButton.onClick();
+            check ("  Redo: B again (slot), told", (float) (ph->getActiveSlot() * 10 + host.stateChanges), 14.0f, 0.0f);
+            ph->editorBeingDeleted (eh.get());
+            ph->removeListener (&host);
+            ph->apvts.getParameter (pid::compThresh)->removeListener (&threshGestures);
         }
         // Bypass and host automation are not undo steps
         {
@@ -1544,7 +1871,7 @@ int main (int argc, char* argv[])
             const auto& item = it.getItem();
             text << (item.isSectionHeader ? "#" : "") << (item.isSeparator ? String() : item.text) << "|";
         }
-        checkText ("U9 settings menu", text, "#Theme|Sakura|Dark||#UI Scale|75 %|100 %|125 %|150 %|200 %|");
+        checkText ("U9 settings menu", text, "#Theme|Sakura|Dark||#UI Scale|75 %|100 %|125 %|150 %|200 %||Kohaku " JucePlugin_VersionString "|");
         (void) snapshot (*ed);
         const int draws0 = getFaceplateDrawCount();
         (void) snapshot (*ed);
@@ -1665,7 +1992,8 @@ int main (int argc, char* argv[])
         auto shoot = [&] (const String& suffix)
         {
             runAudio (2.6);
-            savePng (snapshot (*ed), File (prefix + "_" + suffix + ".png"));
+            const File f = File::getCurrentWorkingDirectory().getChildFile (prefix + "_" + suffix + ".png");
+            check1 ("U19 picture " + f.getFileName() + " written", savePng (snapshot (*ed), f));
         };
         theme.setTheme (ThemeId::Sakura);
         theme.setScale (1.0f);
@@ -1689,6 +2017,9 @@ int main (int argc, char* argv[])
         p->removeListener (&gestures);
     proc->editorBeingDeleted (edOwner.get());
     edOwner.reset();
+    // the settings the tests saved go with them
+    ThemeManager::setSettingsFileForTesting ({});
+    check1 ("the temp folder of the tests is gone", testRoot.getFileName().startsWith ("KohakuUiShot_") && testRoot.deleteRecursively() && ! testRoot.exists());
     say (fails == 0 ? "UI TESTS: ALL PASS" : "UI TESTS: " + String (fails) + " FAILED");
     return fails == 0 ? 0 : 1;
 }

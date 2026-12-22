@@ -46,7 +46,8 @@ public:
 
     //==============================================================================
     // Undo / Redo and the A / B slots (message thread), on every setting except Bypass. A step is taken when a
-    // control starts being moved (a parameter gesture), so automation played by the host adds nothing.
+    // control starts being moved (a parameter gesture), and it belongs to that control (an A / B switch: to all of
+    // them). Automation played by the host has no gesture: it adds no step, and Undo / Redo leave alone what it moved.
     bool canUndo() const;
     bool canRedo() const;
     void undo();
@@ -72,18 +73,31 @@ public:
     std::atomic<juce::uint32> blockCount { 0 };    // bumped after every block: the editor only moves its displays on new audio
 
 private:
+    /** One bit per entry of compareList: the parameters an undo step belongs to. */
+    using Mask = juce::uint32;
+    static constexpr Mask kAllParameters = ~(Mask) 0;
+
     struct Snapshot
     {
         std::vector<float> values;   // normalised, in the order of compareList
         int slot = 0;
-        bool sameAs (const Snapshot&) const noexcept;
+        /** Another slot, or another value of a parameter in the mask. */
+        bool differsFrom (const Snapshot&, Mask) const noexcept;
+    };
+    struct Step
+    {
+        Snapshot state;
+        Mask mask = kAllParameters;
     };
 
     void parameterValueChanged (int, float) override {}
     void parameterGestureChanged (int parameterIndex, bool gestureIsStarting) override;
     Snapshot capture() const;
-    void apply (const Snapshot&);
-    void markUndoStep();
+    void apply (const Snapshot&, Mask);
+    void applyStep (const Step&, int slotBefore);
+    void pushUndoStep (const Snapshot&, Mask);
+    bool changedSinceApply (const Snapshot& now) const noexcept;
+    void savedStateChanged();
     juce::uint32 nowMs() const noexcept;
     void clearHistory();
 
@@ -94,14 +108,23 @@ private:
 
     std::vector<juce::RangedAudioParameter*> compareList;     // every parameter except Bypass
     juce::CriticalSection compareLock;                        // the host may save the state from another thread
-    std::vector<Snapshot> undoStack, redoStack;
+    std::vector<Step> undoStack, redoStack;
     Snapshot lastApplied;                                     // what the last Undo / Redo left: Redo only while it holds
+    Mask touched = 0;                                         // ... in the parameters moved in the plug-in since
     std::vector<float> slotValues[2];                         // empty = not used yet
     int activeSlot = 0;
     bool applying = false;
     int lastGestureIndex = -1;
     juce::uint32 lastGestureEndMs = 0;
     juce::uint32 (*testClock)() = nullptr;
+
+    // A / B, Undo and loading a state write many parameters one after the other while audio may be running: the
+    // engine takes the settings before or after such a change, never half of it (see SettingsChange, takeSettings)
+    struct SettingsChange;
+    std::atomic<int> settingsWriters { 0 };
+    std::atomic<juce::uint32> settingsVersion { 0 };
+    kohaku::EngineSettings lastSettings;                      // audio thread
+    const kohaku::EngineSettings& takeSettings() noexcept;
 
     kohaku::Engine engine;
     std::unique_ptr<juce::dsp::Oversampling<double>> oversampling;
@@ -125,6 +148,7 @@ private:
     juce::int64 avgCount = 0, avgMaxCount = 4800;
 
     std::atomic<float>* raw[kohaku::kNumParameters] {};
+    float defaults[kohaku::kNumParameters] {};                // plain values, taken where a host has set NaN
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KohakuAudioProcessor)
 };

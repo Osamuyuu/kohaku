@@ -236,6 +236,9 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
         MidiBuffer m;
         if (dbl) { AudioBuffer<double> s (nCh, block); s.clear(); inst->processBlock (s, m); }
         else     { AudioBuffer<float> s (nCh, block);  s.clear(); inst->processBlock (s, m); }
+        // (releaseResources() first: JUCE's VST3 hosting ignores a prepareToPlay() with the same rate and block size
+        //  while the plug-in is active, and the render would start with the 20 ms ramps half way)
+        inst->releaseResources();
         inst->prepareToPlay (sr, block);
     }
 
@@ -275,6 +278,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     File outFile (outPath);
     {
         std::unique_ptr<OutputStream> os = std::make_unique<FileOutputStream> (outFile);
+        if (! static_cast<FileOutputStream*> (os.get())->openedOk()) { say ("cannot write " + outPath); return 6; }
         static_cast<FileOutputStream*> (os.get())->setPosition (0);
         static_cast<FileOutputStream*> (os.get())->truncate();
         WavAudioFormat wav;
@@ -283,7 +287,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
                                                                          .withBitsPerSample (32)
                                                                          .withSampleFormat (AudioFormatWriterOptions::SampleFormat::floatingPoint));
         if (writer == nullptr) { say ("cannot write " + outPath); return 6; }
-        writer->writeFromAudioSampleBuffer (out, 0, len);
+        if (! writer->writeFromAudioSampleBuffer (out, 0, len) || ! writer->flush()) { say ("cannot write " + outPath); return 6; }
     }
 
     if (editorTest)
@@ -326,7 +330,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     {
         MemoryBlock mb;
         inst->getStateInformation (mb);
-        File (saveStatePath).replaceWithData (mb.getData(), mb.getSize());
+        if (! File (saveStatePath).replaceWithData (mb.getData(), mb.getSize())) { say ("cannot write " + saveStatePath); return 6; }
         say ("state saved: " + String ((int) mb.getSize()) + " bytes");
     }
 
@@ -363,12 +367,17 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     }
 
     String names;
+    int labels = 0;      // parameters with a unit of their own (VST3: the units field), which their texts already end in
     for (auto* p : inst->getParameters())
+    {
         names << p->getName (100) << "|";
+        if (p->getLabel().isNotEmpty())
+            ++labels;
+    }
     say ("RESULT latency=" + String (inst->getLatencySamples()) + " nonfinite=" + String (nonFinite)
          + " xrt=" + String (len / sr * 1000.0 / ms * (resetTest ? 2.0 : 1.0), 1) + " statemism=" + String (mism)
          + " nparam=" + String (inst->getParameters().size()) + " double=" + String (dbl ? 1 : 0)
-         + " tail=" + String (inst->getTailLengthSeconds(), 3) + " texts=" + String (textCount)
+         + " tail=" + String (inst->getTailLengthSeconds(), 3) + " texts=" + String (textCount) + " labels=" + String (labels)
          + " choicemism=" + String (choiceMism) + " choicesteps=" + String (choiceSteps)
          + " presets=" + String (inst->getNumPrograms()) + " progname=" + inst->getProgramName (0).replaceCharacter (' ', '_')
          + " names=" + names.replaceCharacter (' ', '_'));

@@ -56,6 +56,32 @@ namespace
     }
 }
 
+/** While one of these exists the audio thread keeps the settings it had (a count: loading a state and an A / B
+    switch may overlap, on two threads). */
+struct KohakuAudioProcessor::SettingsChange
+{
+    explicit SettingsChange (KohakuAudioProcessor& p) : owner (p) { owner.settingsWriters.fetch_add (1); }
+    ~SettingsChange()
+    {
+        owner.settingsVersion.fetch_add (1);
+        owner.settingsWriters.fetch_sub (1);
+    }
+    KohakuAudioProcessor& owner;
+    JUCE_DECLARE_NON_COPYABLE (SettingsChange)
+};
+
+const EngineSettings& KohakuAudioProcessor::takeSettings() noexcept
+{
+    if (settingsWriters.load() == 0)
+    {
+        const auto version = settingsVersion.load();
+        const auto s = readSettings();
+        if (settingsWriters.load() == 0 && settingsVersion.load() == version)
+            lastSettings = s;
+    }
+    return lastSettings;
+}
+
 KohakuAudioProcessor::KohakuAudioProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput ("Input", juce::AudioChannelSet::stereo(), true)
@@ -63,7 +89,11 @@ KohakuAudioProcessor::KohakuAudioProcessor()
       apvts (*this, nullptr, "KOHAKU", createParameterLayout())
 {
     for (int k = 0; k < kNumParameters; ++k)
+    {
         raw[k] = apvts.getRawParameterValue (idOf (k));
+        const auto* p = apvts.getParameter (idOf (k));
+        defaults[k] = p->convertFrom0to1 (p->getDefaultValue());
+    }
 
     for (auto* p : getParameters())
         if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p))
@@ -89,8 +119,9 @@ bool KohakuAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) c
 
 EngineSettings KohakuAudioProcessor::readSettings() const noexcept
 {
-    auto on = [this] (int k) { return raw[k]->load() > 0.5f; };
-    auto idx = [this] (int k) { return juce::roundToInt (raw[k]->load()); };
+    auto value = [this] (int k) { const float v = raw[k]->load(); return isFiniteSample (v) ? v : defaults[k]; };
+    auto on = [value] (int k) { return value (k) > 0.5f; };
+    auto idx = [value] (int k) { return juce::roundToInt (value (k)); };
     EngineSettings s;
     s.compIn = on (rCompIn);
     s.threshold = idx (rThresh);
@@ -103,10 +134,10 @@ EngineSettings KohakuAudioProcessor::readSettings() const noexcept
     s.limSlow = idx (rLimAttack) == 1;
     s.limRecovery = idx (rLimRec);
     s.link = on (rLink);
-    s.driveDb = (double) raw[rDrive]->load();
+    s.driveDb = (double) value (rDrive);
     s.sat = on (rSat);
-    s.mix = juce::jlimit (0.0, 1.0, (double) raw[rMix]->load() / 100.0);
-    s.outputDb = (double) raw[rOutput]->load();
+    s.mix = juce::jlimit (0.0, 1.0, (double) value (rMix) / 100.0);
+    s.outputDb = (double) value (rOutput);
     return s;
 }
 
@@ -178,7 +209,8 @@ void KohakuAudioProcessor::resetState()
     dryPos = 0;
     avgSum[0] = avgSum[1] = 0.0;
     avgCount = 0;
-    engine.reset (readSettings());
+    lastSettings = readSettings();
+    engine.reset (lastSettings);
     bypassRamp.setCurrentAndTarget (raw[rBypass]->load() > 0.5f ? 1.0 : 0.0);
     bypassSettled.store (raw[rBypass]->load() > 0.5f);
     audioSeen.store (false);
@@ -201,7 +233,7 @@ void KohakuAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
     if (resetPending.exchange (false) && nowMs() - lastBlockMs.load() >= stoppedAfterMs)
         resetState();
 
-    engine.set (readSettings());
+    engine.set (takeSettings());
     const bool bypassOn = raw[rBypass]->load() > 0.5f;
     bypassRamp.setTarget (bypassOn ? 1.0 : 0.0);
 
@@ -332,14 +364,14 @@ juce::AudioProcessorEditor* KohakuAudioProcessor::createEditor()
 }
 
 //==============================================================================
-bool KohakuAudioProcessor::Snapshot::sameAs (const Snapshot& o) const noexcept
+bool KohakuAudioProcessor::Snapshot::differsFrom (const Snapshot& o, Mask mask) const noexcept
 {
     if (slot != o.slot || values.size() != o.values.size())
-        return false;
+        return true;
     for (size_t i = 0; i < values.size(); ++i)
-        if (std::abs (values[i] - o.values[i]) > 1.0e-6f)
-            return false;
-    return true;
+        if (((mask >> i) & 1u) != 0 && std::abs (values[i] - o.values[i]) > 1.0e-6f)
+            return true;
+    return false;
 }
 
 KohakuAudioProcessor::Snapshot KohakuAudioProcessor::capture() const
@@ -353,8 +385,8 @@ KohakuAudioProcessor::Snapshot KohakuAudioProcessor::capture() const
     return s;
 }
 
-// Not called with compareLock held: setting a parameter calls into the host.
-void KohakuAudioProcessor::apply (const Snapshot& s)
+// Not called with compareLock held: setting a parameter calls into the host. Only the parameters in the mask are set.
+void KohakuAudioProcessor::apply (const Snapshot& s, Mask mask)
 {
     const auto current = capture();
     {
@@ -365,9 +397,10 @@ void KohakuAudioProcessor::apply (const Snapshot& s)
             activeSlot = s.slot;
         }
     }
+    const SettingsChange change (*this);
     applying = true;
     for (size_t i = 0; i < compareList.size() && i < s.values.size(); ++i)
-        if (std::abs (compareList[i]->getValue() - s.values[i]) > 1.0e-7f)
+        if (((mask >> i) & 1u) != 0 && std::abs (compareList[i]->getValue() - s.values[i]) > 1.0e-7f)
         {
             compareList[i]->beginChangeGesture();
             compareList[i]->setValueNotifyingHost (s.values[i]);
@@ -384,9 +417,16 @@ void KohakuAudioProcessor::parameterGestureChanged (int parameterIndex, bool sta
     const auto now = nowMs();
     if (starting)
     {
+        Mask bit = 0;
+        for (size_t i = 0; i < compareList.size(); ++i)
+            if (compareList[i]->getParameterIndex() == parameterIndex)
+                bit = (Mask) 1 << i;
         const bool sameMove = parameterIndex == lastGestureIndex && now - lastGestureEndMs < kSameGestureMs;
+        const auto cur = capture();
+        const juce::ScopedLock sl (compareLock);
         if (! sameMove || undoStack.empty())
-            markUndoStep();
+            pushUndoStep (cur, bit);
+        touched |= bit;
     }
     else
     {
@@ -400,14 +440,31 @@ juce::uint32 KohakuAudioProcessor::nowMs() const noexcept
     return testClock != nullptr ? testClock() : juce::Time::getMillisecondCounter();
 }
 
-void KohakuAudioProcessor::markUndoStep()
+// (compareLock is held)
+void KohakuAudioProcessor::pushUndoStep (const Snapshot& cur, Mask mask)
 {
-    const auto cur = capture();
-    const juce::ScopedLock sl (compareLock);
-    if (undoStack.empty() || ! undoStack.back().sameAs (cur))
-        undoStack.push_back (cur);
+    // if nothing of the newest step (nor of this one) has changed since it was taken, it has nothing left to undo:
+    // this step takes its place
+    if (! undoStack.empty() && ! undoStack.back().state.differsFrom (cur, undoStack.back().mask | mask))
+        undoStack.back() = { cur, mask };
+    else
+        undoStack.push_back ({ cur, mask });
     if ((int) undoStack.size() > kMaxUndoSteps)
         undoStack.erase (undoStack.begin());
+}
+
+/** True if something was changed in the plug-in since the last Undo / Redo: the Redo steps no longer follow then.
+    (compareLock is held) */
+bool KohakuAudioProcessor::changedSinceApply (const Snapshot& now) const noexcept
+{
+    return lastApplied.values.empty() || lastApplied.differsFrom (now, touched);
+}
+
+/** The slots and which one is active are saved with the project but are no parameters: the host has to be told that
+    the project has changed. */
+void KohakuAudioProcessor::savedStateChanged()
+{
+    updateHostDisplay (juce::AudioProcessor::ChangeDetails().withNonParameterStateChanged (true));
 }
 
 void KohakuAudioProcessor::clearHistory()
@@ -416,6 +473,7 @@ void KohakuAudioProcessor::clearHistory()
     undoStack.clear();
     redoStack.clear();
     lastApplied = {};
+    touched = 0;
 }
 
 bool KohakuAudioProcessor::canUndo() const
@@ -423,7 +481,7 @@ bool KohakuAudioProcessor::canUndo() const
     const auto cur = capture();
     const juce::ScopedLock sl (compareLock);
     for (const auto& s : undoStack)
-        if (! s.sameAs (cur))
+        if (s.state.differsFrom (cur, s.mask))
             return true;
     return false;
 }
@@ -432,7 +490,7 @@ bool KohakuAudioProcessor::canRedo() const
 {
     const auto cur = capture();
     const juce::ScopedLock sl (compareLock);
-    return ! redoStack.empty() && cur.sameAs (lastApplied);
+    return ! redoStack.empty() && ! changedSinceApply (cur);
 }
 
 // (Undo, Redo and an A / B switch come between two moves of one control: the move after one of them is a step of
@@ -441,47 +499,53 @@ void KohakuAudioProcessor::undo()
 {
     lastGestureIndex = -1;
     const auto cur = capture();
-    Snapshot target;
+    Step target;
     {
         const juce::ScopedLock sl (compareLock);
-        while (! undoStack.empty() && undoStack.back().sameAs (cur))
+        while (! undoStack.empty() && ! undoStack.back().state.differsFrom (cur, undoStack.back().mask))
             undoStack.pop_back();
         if (undoStack.empty())
             return;
         target = undoStack.back();
-        if (! redoStack.empty() && ! cur.sameAs (lastApplied))
-            redoStack.clear();   // something was changed since the last Undo: the old Redo steps no longer follow
-        redoStack.push_back (cur);
+        if (changedSinceApply (cur))
+            redoStack.clear();
+        redoStack.push_back ({ cur, target.mask });
     }
-    apply (target);
+    applyStep (target, cur.slot);
+}
+
+void KohakuAudioProcessor::applyStep (const Step& target, int slotBefore)
+{
+    apply (target.state, target.mask);
     const auto now = capture();
-    const juce::ScopedLock sl (compareLock);
-    lastApplied = now;
+    {
+        const juce::ScopedLock sl (compareLock);
+        lastApplied = now;
+        touched = 0;
+    }
+    if (now.slot != slotBefore)
+        savedStateChanged();
 }
 
 void KohakuAudioProcessor::redo()
 {
     lastGestureIndex = -1;
     const auto cur = capture();
-    Snapshot target;
+    Step target;
     {
         const juce::ScopedLock sl (compareLock);
         if (redoStack.empty())
             return;
-        if (! cur.sameAs (lastApplied))
+        if (changedSinceApply (cur))
         {
             redoStack.clear();
             return;
         }
         target = redoStack.back();
         redoStack.pop_back();
-        if (undoStack.empty() || ! undoStack.back().sameAs (cur))
-            undoStack.push_back (cur);
+        pushUndoStep (cur, target.mask);
     }
-    apply (target);
-    const auto now = capture();
-    const juce::ScopedLock sl (compareLock);
-    lastApplied = now;
+    applyStep (target, cur.slot);
 }
 
 int KohakuAudioProcessor::getActiveSlot() const
@@ -502,11 +566,12 @@ void KohakuAudioProcessor::setActiveSlot (int slot)
     if (slot == getActiveSlot())
         return;
     lastGestureIndex = -1;
-    markUndoStep();
     const auto cur = capture();
     Snapshot target;
     {
         const juce::ScopedLock sl (compareLock);
+        pushUndoStep (cur, kAllParameters);
+        touched = kAllParameters;
         slotValues[activeSlot] = cur.values;
         if (slotValues[slot].empty())
             slotValues[slot] = cur.values;
@@ -514,15 +579,19 @@ void KohakuAudioProcessor::setActiveSlot (int slot)
         target.slot = slot;
         activeSlot = slot;
     }
-    apply (target);
+    apply (target, kAllParameters);
+    savedStateChanged();
 }
 
 void KohakuAudioProcessor::copyActiveSlotToOther()
 {
     const auto cur = capture();
-    const juce::ScopedLock sl (compareLock);
-    slotValues[activeSlot] = cur.values;
-    slotValues[1 - activeSlot] = cur.values;
+    {
+        const juce::ScopedLock sl (compareLock);
+        slotValues[activeSlot] = cur.values;
+        slotValues[1 - activeSlot] = cur.values;
+    }
+    savedStateChanged();
 }
 
 //==============================================================================
@@ -570,6 +639,12 @@ void KohakuAudioProcessor::setStateInformation (const void* data, int sizeInByte
                     v.setProperty ("value", rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
                     tree.appendChild (v, nullptr);
                 }
+        // ... and so does one whose saved value is no number (NaN would silence the plug-in, and be saved again)
+        for (auto v : tree)
+            if (auto* rp = apvts.getParameter (v.getProperty ("id").toString()))
+                if (! isFiniteSample ((float) v.getProperty ("value")))
+                    v.setProperty ("value", rp->convertFrom0to1 (rp->getDefaultValue()), nullptr);
+        const SettingsChange change (*this);
         apvts.replaceState (tree);
     }
 
@@ -589,9 +664,11 @@ void KohakuAudioProcessor::setStateInformation (const void* data, int sizeInByte
             auto& v = slotValues[k];
             v.clear();
             for (auto* rp : compareList)   // a slot saved before a parameter existed gets its default
-                v.push_back (slot->hasAttribute (rp->paramID)
-                                 ? rp->convertTo0to1 ((float) slot->getDoubleAttribute (rp->paramID))
-                                 : rp->getDefaultValue());
+            {
+                const auto plain = (float) slot->getDoubleAttribute (rp->paramID);
+                v.push_back (slot->hasAttribute (rp->paramID) && isFiniteSample (plain) ? rp->convertTo0to1 (plain)
+                                                                                        : rp->getDefaultValue());
+            }
         }
     }
 }

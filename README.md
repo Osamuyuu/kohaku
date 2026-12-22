@@ -56,17 +56,17 @@ be replaced, and the installer says so.
 | SAT | the harmonics of transformers, amplifier and bridge on / off (on). Off, compression and frequency response stay |
 | MIX | compressed / uncompressed 0–100 % (100 %), parallel compression |
 | OUTPUT | −12 … +12 dB (0 dB) |
-| IN | lever down = bypass (the host's bypass), latency-compensated |
+| IN | lever down = bypass (the host's bypass), latency-compensated. The processing goes on underneath, so that switching back is seamless: to free the CPU, switch the insert off in the DAW |
 | Meters, lamps | gain reduction (one needle, or one per channel with LINK off) and output VU (0 VU = −18 dBFS); COMPRESS, LIMIT, HEAT (the added harmonics) and OVER (the output reached 0 dBFS) lamps |
 | A / B | two sets of settings, *Copy to B / A*; both saved with the project |
-| Undo / Redo | one step (up to 100) per knob move, click, typed value, lever and A / B switch, undoable the moment it ends; moves of one control less than 0.4 s apart are one step, unless an Undo, Redo or A / B switch comes between them. Bypass and automation played by the host are not recorded |
+| Undo / Redo | one step (up to 100) per knob move, click, typed value, lever and A / B switch, undoable the moment it ends; moves of one control less than 0.4 s apart are one step, unless an Undo, Redo or A / B switch comes between them. Bypass and automation played by the host are not recorded, and Undo / Redo leave alone what the host has moved (an A / B switch sets every control) |
 | Hint bar | a line of help (Korean) for whatever the mouse is over; over a meter, its reading |
 | Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer |
 
-Stepped knobs: click a number or a dot, drag up or to the right, mouse wheel (one position per notch), double-click
-the cap = default. DRIVE, MIX, OUTPUT: drag, wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fine. The
+Stepped knobs: click a number or a dot, drag up or to the right, mouse wheel (one position per notch; a
+touchpad's or a fine wheel's smaller movements add up to one), double-click the cap = default. DRIVE, MIX, OUTPUT: drag, wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fine (a tenth). The
 value under a knob: double-click to type (Enter = apply, Esc = cancel; text without a value changes nothing;
-RECOVERY also takes `a1`, `auto 2` and the like). No presets.
+THRESHOLD and LEVEL take 24 as −24; RECOVERY also takes `a1`, `auto 2`, `1.5 s` and the like). No presets.
 
 ## How it works
 
@@ -117,6 +117,10 @@ where the pole's delay is shorter than the high-passes' lead, it is up to 0.011 
   limiter has caught the added make-up (by up to 2.5 dB in the settings measured, with GAIN +20 on a 100 Hz tone);
   switched out, it drops by up to the make-up taken away and comes back as the limiter recovers (its RECOVERY
   time).
+- **Switching LIMIT out together with a lower GAIN, OUTPUT or MIX** (an A / B switch or an Undo does that): for the
+  20 ms those take, the limiter gives back only as many dB as they have taken away. What is still heard is the
+  compressor catching up, as when LIMIT is switched out alone (up to 2.6 dB over the louder setting in the six
+  switches measured).
 - **The bridge's distortion grows with the gain reduction and with the level.** Measured with the defaults
   (THRESHOLD −18 dBFS, 2:1): 1 kHz at −18 dBFS (no reduction) 0.004 % THD; at −6 dBFS (about 4.5 dB of reduction)
   1.0 %; at 0 dBFS (about 7 dB) 3.0 %, mostly 3rd harmonic. SAT off takes the harmonics out and leaves the
@@ -142,6 +146,35 @@ Undo / Redo, A / B and the host's reset(). CI runs all of it on macOS (VST3 and 
 (VST3), and the name check (`tests/name_check.sh`) on every file and commit message. Through the Audio Unit the
 64-bit renders run in 32-bit (JUCE 9.0.6's Audio Unit hosting, which `KohakuHost` uses, has no 64-bit
 processing: read in its sources).
+
+## Changes in 1.0.1
+
+Fixed:
+
+- LIMIT IN switched out together with a lower GAIN, OUTPUT or MIX let a burst through, 6 to 18.5 dB over both settings
+  for about 17 ms (measured): the limiter let go in 5 ms, the gains took 20 ms.
+- A block processed in the middle of an A / B switch, an Undo or the loading of a state could run on half-changed
+  settings. The engine now takes the settings before or after such a change.
+- Undo and Redo set every parameter back to the step's snapshot, also those the host had moved since, and Redo was lost
+  while automation kept running. A step now belongs to the control that was moved.
+- Enter pressed the last-clicked button again. Nothing in the window keeps the keyboard focus after a click any more.
+- 24 typed for THRESHOLD or LEVEL gave the topmost position, `1.5 s` typed for RECOVERY was read as 1.5 ms.
+- A value being typed was thrown away when automation moved the parameter.
+- On Windows every wheel message moved a stepped knob by a position, however small: a touchpad or a fine wheel ran
+  through the scale.
+- Ctrl-drag (Cmd on a Mac) hardly moved DRIVE, MIX and OUTPUT; it is now a tenth of a plain drag, without a jump when
+  the key is pressed or let go on the way.
+- A window that was opened after loud audio lit OVER and HEAT for what had happened before.
+- Copy, an A / B switch and its Undo / Redo did not tell the host that the saved state had changed.
+- DRIVE, MIX and OUTPUT handed hosts their unit twice, in the value text and as the parameter's label.
+- NaN in a saved state, or set by a host, silenced the plug-in and was saved again: the default is taken instead.
+- `설치.bat` / `제거.bat`: while the plug-in is in use nothing is changed; a `Kohaku.vst3` that is a single file is
+  replaced and removed as well.
+
+Changed: about 14 % less CPU at the default settings (43.7 to 37.7 ms per second of stereo audio at 48 kHz, on the
+machine this was measured on); the version in the gear button's menu. Apart from the first two points the sound is that
+of 1.0.0: before the two changes to the arithmetic, all 573 renders of 1.0.0's test suite were identical sample for
+sample; with them, 417 still are, and in the others the difference is at least 176 dB under the signal (RMS).
 
 ## Build
 

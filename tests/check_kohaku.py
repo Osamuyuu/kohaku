@@ -563,8 +563,43 @@ k8 = render("k8_texts", sine(FS, 1000, 0.2, -20.0), FS, par(), ["--choices",
             "--text", "Comp Recovery=a2", "--text", "Limit Recovery=Auto 2", "--text", "Comp Attack=fast", "--text", "Limit Attack=SLOW",
             "--text", "Limit Level=-17.4", "--text", "Comp Ratio=1,5", "--text", "Comp Ratio=4", "--text", "Comp Threshold=-17.4",
             "--text", "Comp Gain=+6 dB", "--text", "Comp Recovery=1500", "--text", "Drive=+1.5", "--text", "Drive=-0",
+            "--text", "Comp Threshold=24", "--text", "Limit Level=10", "--text", "Comp Recovery=1.5 s", "--text", "Limit Recovery=0.2 sec",
+            "--text", "Comp Recovery=0,4초", "--text", "Comp Recovery=1500 ms", "--text", "Comp Recovery=100 밀리초", "--text", "Comp Gain=6",
             "--text", "Mix=37.5", "--text", "Mix=150", "--text", "Output=" + "−3,5", "--text", "Mix=abc"])
 k9 = render("k9_editor", sine(FS, 1000, 1.0, -12.0), FS, par(), ["--editor"])
+
+# C15 LIMIT IN switched out together with a lower GAIN, OUTPUT or MIX (an A / B switch or Undo does that): the limiter
+# must not be gone before the level it was holding down is. Each with the same switch of LIMIT IN alone: what the level
+# goes over there is the compressor catching up with the louder sound, which no setting of the limiter's release avoids.
+c15 = []
+for name, sig, kw, switches in (
+        ("defaults, LEVEL -10, 1 kHz -6 dBFS: GAIN +6 -> 0", sine(FS, 1000, 3.0, -6.0), dict(gain=3, level=16), [("gain", 0)]),
+        ("T -26, 4:1, LEVEL -18, 1 kHz -10 dBFS: GAIN +20 -> 0", sine(FS, 1000, 3.0, -10.0), dict(thresh=8, ratio=3, gain=10, level=0), [("gain", 0)]),
+        ("T -26, 4:1, LEVEL -18, 1 kHz -10 dBFS: GAIN +10 -> 0", sine(FS, 1000, 3.0, -10.0), dict(thresh=8, ratio=3, gain=5, level=0), [("gain", 0)]),
+        ("defaults, LEVEL -12, 1 kHz -6 dBFS: GAIN +8 -> +2", sine(FS, 1000, 3.0, -6.0), dict(gain=4, level=12), [("gain", 1)]),
+        ("T -26, 4:1, GAIN +10, LEVEL -18, 1 kHz -10 dBFS: OUTPUT +6 -> -6", sine(FS, 1000, 3.0, -10.0),
+         dict(thresh=8, ratio=3, gain=5, level=0, output=6.0), [("output", -6.0)]),
+        ("T -26, 4:1, GAIN +10, LEVEL -18, 1 kHz -10 dBFS: GAIN -> 0 and OUTPUT +6 -> 0", sine(FS, 1000, 3.0, -10.0),
+         dict(thresh=8, ratio=3, gain=5, level=0, output=6.0), [("gain", 0), ("output", 0.0)])):
+    kw = dict(kw, limIn=1)
+    both = change(1.5, "limIn", 0)
+    for key, to in switches:
+        both += change(1.5, key, to)
+    c15.append((name, render("c15_both", sig, FS, par(**kw), both), render("c15_alone", sig, FS, par(**kw), change(1.5, "limIn", 0))))
+# ... COMPRESS IN out and LIMIT IN out one block of 64 samples apart
+c15_split = render("c15_split", sine(FS, 1000, 3.0, -10.0), FS, par(thresh=8, ratio=3, gain=10, level=0, limIn=1),
+                   ["--block", "64"] + change(1.5, "compIn", 0) + change(1.5 + 64.0 / FS, "limIn", 0))
+# ... while a host automates OUTPUT downwards without a pause: the limiter is out after 20 ms all the same
+c15_ride = []
+for lim in (1, 0):
+    ride = change(1.0, "limIn", 0) + change(1.0, "gain", 0)
+    for j in range(170):
+        ride += change(1.0 + 512.0 * j / FS, "output", 6.0 - 12.0 * j / 170)
+    c15_ride.append(render("c15_ride", sine(FS, 1000, 3.0, -6.0), FS, par(gain=3, level=0, limIn=lim, crec=0, lrec=3, output=6.0), ride))
+# ... recorded only: MIX to 0 with a loud wet path, and GAIN down and up again 5 ms later
+c15_mix = render("c15_mix", sine(FS, 1000, 3.0, -10.0), FS, par(gain=10, level=22, limIn=1), change(1.5, "limIn", 0) + change(1.5, "mix", 0.0))
+c15_updown = render("c15_updown", sine(FS, 1000, 3.0, -6.0), FS, par(gain=3, level=16, limIn=1),
+                    ["--block", "240"] + change(1.5, "limIn", 0) + change(1.5, "gain", 0) + change(1.505, "gain", 3))
 
 print(f"rendering {len(jobs)} jobs ...", flush=True)
 ok = run_batch()
@@ -749,6 +784,34 @@ for name, g, k_in, k_up, k_out, k_down in c12_lim:
     check(f"C12 {name}, the limiter holding: COMPRESS IN on -> off goes no lower than GAIN +{2 * g} -> 0 (within 0.2 dB), "
           f"and drops by no more than the make-up", lo_out >= lo_down - 0.2 and lo_out >= before - 2 * g - 0.2,
           f"lowest {lo_out:.2f} against {lo_down:.2f} dBFS, from {before:.2f} dBFS")
+
+def switch_path(k):
+    """The steady levels before and after a switch at 1.5 s and the highest and lowest level in the 0.1 s after it."""
+    e = envelope_db(out(k)[:, 0])
+    s0 = int(1.5 * FS) + int(result(k).get("latency", 0))
+    seg = e[s0 - 100:s0 + FS // 10]
+    return float(np.median(e[s0 - FS // 4:s0 - FS // 20])), float(np.median(e[s0 + FS // 4:s0 + FS // 2])), float(np.max(seg)), float(np.min(seg))
+
+
+for name, k_both, k_alone in c15:
+    before, after, hi, lo = switch_path(k_both)
+    _, after1, hi1, _ = switch_path(k_alone)
+    over, under, allowed = hi - max(before, after), min(before, after) - lo, max(0.5, hi1 - after1 + 0.2)
+    check(f"C15 {name}, with LIMIT IN out: the level goes from {before:.2f} to {after:.2f} dBFS no further over both than LIMIT IN out "
+          f"alone goes over its new level (+0.2 dB), and not more than 0.5 dB under either", over <= allowed and under <= 0.5,
+          f"above {over:+.2f} dB (alone {hi1 - after1:+.2f}), below {under:+.2f} dB")
+before, after, hi, lo = switch_path(c15_split)
+check("C15 COMPRESS IN out, LIMIT IN out 64 samples later (GAIN +20): no more than 0.5 dB over either level", hi - max(before, after) <= 0.5,
+      f"above {hi - max(before, after):+.2f} dB, below {min(before, after) - lo:+.2f} dB")
+ride = [envelope_db(out(k)[:, 0]) for k in c15_ride]
+ra, rb = int(1.1 * FS) + int(result(c15_ride[0]).get("latency", 0)), int(2.6 * FS)
+gap = float(np.max(np.abs(ride[0][ra:rb] - ride[1][ra:rb])))
+check("C15 LIMIT IN and GAIN +6 out while OUTPUT is automated downwards for 1.8 s: from 0.1 s on the level is that without the limiter "
+      "(within 0.2 dB)", gap <= 0.2, f"largest difference {gap:.3f} dB")
+for name, k in (("MIX 100 -> 0 %, GAIN +20, LEVEL -7", c15_mix), ("GAIN +6 -> 0 and back 5 ms later", c15_updown)):
+    before, after, hi, lo = switch_path(k)
+    print(f"[info] C15 LIMIT IN out with {name}: {before:.2f} -> {after:.2f} dBFS, above {hi - max(before, after):+.2f} dB, "
+          f"below {min(before, after) - lo:+.2f} dB")
 
 ys = out(c13_silence)
 check("C13 a new instance given silence gives silence (exactly 0)", float(np.max(np.abs(ys))) == 0.0, f"peak {np.max(np.abs(ys)):.3e}")
@@ -1017,12 +1080,17 @@ T8 = {("Comp Recovery", "a1"): "Auto 1", ("Comp Recovery", "A1"): "Auto 1", ("Co
       ("Comp Attack", "fast"): "Fast", ("Limit Attack", "SLOW"): "Slow", ("Limit Level", "-17.4"): "-17.5 dBFS",
       ("Comp Ratio", "1,5"): "1.5:1", ("Comp Ratio", "4"): "4:1", ("Comp Threshold", "-17.4"): "-18 dBFS",
       ("Comp Gain", "+6 dB"): "+6 dB", ("Comp Recovery", "1500"): "1500 ms", ("Drive", "+1.5"): "+1.5 dB", ("Drive", "-0"): "0.0 dB",
+      ("Comp Threshold", "24"): "-24 dBFS", ("Limit Level", "10"): "-10.0 dBFS", ("Comp Recovery", "1.5 s"): "1500 ms",
+      ("Limit Recovery", "0.2 sec"): "200 ms", ("Comp Recovery", "0,4초"): "400 ms", ("Comp Recovery", "1500 ms"): "1500 ms",
+      ("Comp Recovery", "100 밀리초"): "100 ms", ("Comp Gain", "6"): "+6 dB",
       ("Mix", "37.5"): "37.5 %", ("Mix", "150"): "100 %", ("Output", "−3,5"): "-3.5 dB", ("Mix", "abc"): "100 %"}
 bad8 = [f"{n}={g} -> {texts.get((k8, n, g))} (want {w})" for (n, g), w in T8.items() if texts.get((k8, n, g)) != w]
 check(f"K8 typed values ({len(T8)}: a1, auto 1, -17.4, 1,5, the minus sign, text without a number ...)", not bad8, "; ".join(bad8))
 check("K8 every position of every stepped parameter reads back from its own text",
       result(k8).get("choicemism") == "0" and int(result(k8).get("choicesteps", 0)) == 16 + 5 + 2 + 6 + 11 + 23 + 2 + 6 + 5 * 2,
       f"mismatches {result(k8).get('choicemism')}, positions {result(k8).get('choicesteps')}")
+check("K8 no parameter hands the host a unit next to a text that already ends in it", result(k8).get("labels") == "0",
+      f"parameters with a unit of their own: {result(k8).get('labels')}")
 check("K9 the editor opens in a host window with audio running and closes", "latency" in result(k9))
 
 xrts = [float(result(k).get("xrt", 0)) for k in k10]

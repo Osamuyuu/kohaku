@@ -4,7 +4,7 @@ using namespace kohaku;
 
 namespace
 {
-    constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10;
+    constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10, kMenuVersion = 99;
     constexpr double kOverHoldMs = 1500.0;        // OVER stays lit this long after the output reached 0 dBFS
     constexpr double kStaleMs = 250.0;            // no new audio for this long: the displays go to rest
 
@@ -89,6 +89,10 @@ MainView::MainView (KohakuAudioProcessor& p) : proc (p)
                                             [safe] (int r) { if (safe != nullptr) safe->settingsMenuChosen (r); });
     };
 
+    // no button keeps the keyboard after a click: Enter would press it again instead of reaching the host
+    for (auto* b : std::initializer_list<juce::Button*> { &aButton, &bButton, &copyButton, &undoButton, &redoButton, &gearButton })
+        b->setWantsKeyboardFocus (false);
+
     for (auto* l : { &hintLabel, &versionLabel })
     {
         l->setFont (uiFont (16.0f));
@@ -158,11 +162,16 @@ MainView::MainView (KohakuAudioProcessor& p) : proc (p)
     applyTheme();
     refreshButtons();
     hintLabel.setText (defaultHint(), juce::dontSendNotification);
+    // what happened while no window was open is not shown as happening now
+    lastBlocks = proc.blockCount.load();
+    proc.outPeak.store (0.0f);
+    proc.heatDb.store (-120.0f);
     startTimerHz (60);
 }
 
 MainView::~MainView()
 {
+    juce::PopupMenu::dismissAllActiveMenus();     // (an open settings menu is drawn with this window's look)
     stopTimer();
     theme->removeChangeListener (this);
 }
@@ -264,6 +273,8 @@ juce::PopupMenu MainView::createSettingsMenu()
     for (int i = 0; i < (int) std::size (kScales); ++i)
         m.addItem (kMenuScaleBase + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true,
                    std::abs (theme->getScale() - kScales[i]) < 0.01f);
+    m.addSeparator();
+    m.addItem (kMenuVersion, versionLabel.getText(), false);
     return m;
 }
 
@@ -389,6 +400,8 @@ void MainView::tick (double now)
     levers[kLinkLever]->setInactive (mono);
     stepped[kGainKnob]->setAlpha (levers[kCompInLever]->isUp() ? 1.0f : 0.45f);
 
+    for (auto* w : wells)
+        w->refreshIfStale();
     refreshButtons();
     updateHint();
 

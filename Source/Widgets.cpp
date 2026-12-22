@@ -183,6 +183,7 @@ void SteppedKnob::mouseDown (const juce::MouseEvent&)
     downIndex = index;
     moved = false;
     wheelSum = 0.0f;
+    wheelUnits = 0;
 }
 
 void SteppedKnob::mouseDrag (const juce::MouseEvent& e)
@@ -241,7 +242,7 @@ void SteppedKnob::mouseDoubleClick (const juce::MouseEvent& e)
     if (onEdited) onEdited();
 }
 
-void SteppedKnob::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+void SteppedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     if (w.deltaY == 0.0f)
         return;
@@ -249,7 +250,32 @@ void SteppedKnob::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWhee
     int direction = 0;
     if (! w.isSmooth)
     {
+       #if JUCE_WINDOWS
+        // JUCE hands on every wheel message as 0.5 * its WHEEL_DELTA units / 256. A notch is one message of 120 (or
+        // more) and moves one position; a precision touchpad or a fine wheel sends many small ones, which add up
+        const int units = juce::roundToInt (delta * 512.0f);
+        const auto now = e.eventTime.toMilliseconds();
+        if (std::abs (units) >= 120)
+        {
+            direction = units > 0 ? 1 : -1;
+            wheelUnits = 0;
+        }
+        else
+        {
+            if ((wheelUnits != 0 && (wheelUnits > 0) != (units > 0)) || now - lastWheelMs > 1000)
+                wheelUnits = 0;                 // turned back, or a new scroll
+            wheelUnits += units;
+            if (std::abs (wheelUnits) >= 120)
+            {
+                direction = wheelUnits > 0 ? 1 : -1;
+                wheelUnits -= direction * 120;
+            }
+        }
+        lastWheelMs = now;
+       #else
+        juce::ignoreUnused (e);
         direction = delta > 0.0f ? 1 : -1;      // a wheel: every notch is a position
+       #endif
     }
     else
     {
@@ -284,6 +310,7 @@ ContinuousKnob::ContinuousKnob (juce::AudioProcessorValueTreeState& state, int k
     attachment = std::make_unique<juce::SliderParameterAttachment> (*param, *this, nullptr);
     setDoubleClickReturnValue (true, param->convertFrom0to1 (param->getDefaultValue()));
     setPopupMenuEnabled (false);
+    setVelocityModeParameters (1.0, 1, 0.0, false);      // (its Ctrl + drag hardly moves: see mouseDrag)
     onDragStart = [this] { dragging = true; };
     onDragEnd = [this] { dragging = false; };
 }
@@ -300,6 +327,22 @@ juce::Rectangle<int> ContinuousKnob::boundsFor (int knob)
 {
     const float r = continuousSpec (knob).radius + 4.0f;
     return juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (continuousCentre (knob)).getSmallestIntegerContainer();
+}
+
+void ContinuousKnob::mouseDown (const juce::MouseEvent& e)
+{
+    lastPos = fedPos = e.position;
+    juce::Slider::mouseDown (e);
+}
+
+// juce::Slider works the value out from the distance to where the mouse went down. It is handed a position that
+// follows the mouse, by a tenth of each movement while Ctrl (Cmd on a Mac) is down: pressing the key or letting it go
+// in the middle of a drag changes the speed from there on, and the knob never jumps.
+void ContinuousKnob::mouseDrag (const juce::MouseEvent& e)
+{
+    fedPos += (e.position - lastPos) * (e.mods.isCommandDown() ? kFineDrag : 1.0f);
+    lastPos = e.position;
+    juce::Slider::mouseDrag (e.withNewPosition (fedPos));
 }
 
 void ContinuousKnob::mouseUp (const juce::MouseEvent& e)
@@ -335,6 +378,7 @@ ValueWell::ValueWell (juce::AudioProcessorValueTreeState& state, const juce::Str
     setMinimumHorizontalScale (1.0f);       // not squeezed sideways
     setBorderSize ({ 0, 4, 0, 4 });
     setEditable (false, true, false);
+    setWantsKeyboardFocus (false);          // (setEditable switched it on; while a value is typed the text box has it)
     onTextChange = [this]
     {
         // text with no value in it (an emptied well, a slip of the keyboard) changes nothing
@@ -354,6 +398,9 @@ ValueWell::ValueWell (juce::AudioProcessorValueTreeState& state, const juce::Str
 
 void ValueWell::refresh()
 {
+    stale = isBeingEdited();
+    if (stale)
+        return;
     setText (param->getCurrentValueAsText(), juce::dontSendNotification);
 }
 

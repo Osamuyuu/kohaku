@@ -90,6 +90,12 @@ namespace
             float v = 0.0f;
             if (! parseNumber (text, v))
                 return std::nullopt;
+            // "1.5 s", "1.5 sec", "1.5초" are seconds; "1500 ms", "1500 밀리초" and a bare number milliseconds
+            const auto t = text.toLowerCase();
+            const bool ofSecond = t.containsChar ('s') || t.containsChar ((juce::juce_wchar) 0xCD08);
+            const bool milli = t.containsChar ('m') || t.containsChar ((juce::juce_wchar) 0xBC00);
+            if (ofSecond && ! milli)
+                v *= 1000.0f;
             const double* ms = id == pid::compRecovery ? kCompRecoveryMs : kLimRecoveryMs;
             return (float) nearest ({ ms[0], ms[1], ms[2], ms[3] }, v, true);
         }
@@ -103,8 +109,9 @@ namespace
         float v = 0.0f;
         if (! parseNumber (text, v))
             return std::nullopt;
-        if (id == pid::compThresh) return (float) nearest (thresholdValues(), v, false);
-        if (id == pid::limLevel)   return (float) nearest (limLevelValues(), v, false);
+        // these two have negative positions only: 24 means -24
+        if (id == pid::compThresh) return (float) nearest (thresholdValues(), -std::abs (v), false);
+        if (id == pid::limLevel)   return (float) nearest (limLevelValues(), -std::abs (v), false);
         if (id == pid::compGain)   return (float) nearest (gainValues(), v, false);
         return std::nullopt;
     }
@@ -119,10 +126,10 @@ namespace
         });
     }
 
+    // (no withLabel(): the texts end in their unit, a host that adds the label would show "6.0 dB dB")
     FloatAttr dbAttr (float defaultValue)
     {
         return FloatAttr()
-            .withLabel ("dB")
             .withStringFromValueFunction ([] (float v, int) { return signedDbText (v); })
             .withValueFromStringFunction ([defaultValue] (const juce::String& s)
             {
@@ -134,7 +141,6 @@ namespace
     FloatAttr mixAttr()
     {
         return FloatAttr()
-            .withLabel ("%")
             .withStringFromValueFunction ([] (float v, int)
             {
                 const float r = std::round (v);
