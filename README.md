@@ -121,7 +121,7 @@ where the pole's delay is shorter than the high-passes' lead, it is up to 0.011 
   for the 20 ms those take, the section gives back only as many dB as they have taken away. With LIMIT out and COMPRESS
   still in, the compressor catching up is still heard, as when LIMIT is switched out alone (up to 2.6 dB over the
   louder setting in the six switches measured). With COMPRESS out and a lower OUTPUT the level goes no more than
-  0.3 dB over the louder setting, but it can dip near the end of the 20 ms: by 0.1 to 1.5 dB with OUTPUT 6 to 14 dB lower, by 3 dB for
+  0.3 dB over the louder setting (1 dB at a host rate of 192 kHz), but it can dip near the end of the 20 ms: by 0.1 to 1.5 dB with OUTPUT 6 to 14 dB lower, by 3 dB for
   8 ms with OUTPUT 18 dB lower.
 - **The bridge's distortion grows with the gain reduction and with the level.** Measured with the defaults
   (THRESHOLD −18 dBFS, 2:1): 1 kHz at −18 dBFS (no reduction) 0.004 % THD; at −6 dBFS (about 4.5 dB of reduction)
@@ -155,7 +155,7 @@ Fixed:
 
 - LIMIT IN switched out together with a lower GAIN, OUTPUT or MIX let a burst through, 6 to 18.5 dB over both settings
   for about 17 ms (measured): the limiter let go in 5 ms, the gains took 20 ms. The same with COMPRESS IN switched out
-  together with a lower OUTPUT or MIX (3 to 11.5 dB over both in the five level-matched switches measured).
+  together with a lower OUTPUT (3 to 11.5 dB over both in the five level-matched switches measured).
 - A block processed in the middle of an A / B switch, an Undo or the loading of a state could run on half-changed
   settings. The engine now takes the settings before or after such a change.
 - Undo and Redo set every parameter back to the step's snapshot, also those the host had moved since, and Redo was lost
