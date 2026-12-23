@@ -437,19 +437,16 @@ for f, lv in ((50, -22.0), (30, -10.0)):
     c12_low.append((f"{f} Hz {lv:g} dBFS", render("c12_low_out", sig, FS, par(gain=10), change(1.5, "compIn", 0)),
                     render("c12_low_gain", sig, FS, par(gain=10), change(1.5, "gain", 0))))
 
-# C12 COMPRESS IN while the limiter holds the level down: the limiter has to follow the make-up as it follows a turn
-# of GAIN (switched in, it catches the added make-up with its attack; switched out, it holds back sound that is no
-# longer there until it recovers). The level must go no higher (switched in) or lower (switched out) than when GAIN
-# is turned by the same make-up, within 0.2 dB, and drop by no more than the make-up.
+# C12 COMPRESS IN while the limiter holds the level down: the limiter starts from the reduction it needs with the
+# make-up there or gone, so the level stays between the two settings' (a turn of GAIN, which the limiter follows with its
+# attack and recovery, goes over and under them).
 c12_lim = []
 for name, sig, kw, g in (("T -26, 4:1, LEVEL -18, GAIN +10, 1 kHz -10 dBFS", sine(FS, 1000, 3.0, -10.0), dict(thresh=8, ratio=3, limIn=1, level=0), 5),
                          ("T -26, 4:1, LEVEL -18, GAIN +20, 1 kHz -10 dBFS", sine(FS, 1000, 3.0, -10.0), dict(thresh=8, ratio=3, limIn=1, level=0), 10),
                          ("defaults, LEVEL -7, GAIN +6, 1 kHz -6 dBFS", sine(FS, 1000, 3.0, -6.0), dict(limIn=1), 3)):
     c12_lim.append((name, g,
                     render("c12_lim_in", sig, FS, par(compIn=0, gain=g, **kw), change(1.5, "compIn", 1)),
-                    render("c12_lim_gain_up", sig, FS, par(gain=0, **kw), change(1.5, "gain", g)),
-                    render("c12_lim_out", sig, FS, par(gain=g, **kw), change(1.5, "compIn", 0)),
-                    render("c12_lim_gain_down", sig, FS, par(gain=g, **kw), change(1.5, "gain", 0))))
+                    render("c12_lim_out", sig, FS, par(gain=g, **kw), change(1.5, "compIn", 0))))
 
 # C13 robustness
 c13_silence = render("c13_silence", np.zeros((2 * FS, 2)), FS, par())
@@ -568,9 +565,8 @@ k8 = render("k8_texts", sine(FS, 1000, 0.2, -20.0), FS, par(), ["--choices",
             "--text", "Mix=37.5", "--text", "Mix=150", "--text", "Output=" + "−3,5", "--text", "Mix=abc"])
 k9 = render("k9_editor", sine(FS, 1000, 1.0, -12.0), FS, par(), ["--editor"])
 
-# C15 LIMIT IN switched out together with a lower GAIN, OUTPUT or MIX (an A / B switch or Undo does that): the limiter
-# must not be gone before the level it was holding down is. Each with the same switch of LIMIT IN alone: what the level
-# goes over there is the compressor catching up with the louder sound, which no setting of the limiter's release avoids.
+# C15 several controls switched at once (an A / B switch or Undo does that): the level has to go from the one setting's to
+# the other's without passing either. LIMIT IN out together with a lower GAIN or OUTPUT:
 c15 = []
 for name, sig, kw, switches in (
         ("defaults, LEVEL -10, 1 kHz -6 dBFS: GAIN +6 -> 0", sine(FS, 1000, 3.0, -6.0), dict(gain=3, level=16), [("gain", 0)]),
@@ -585,11 +581,9 @@ for name, sig, kw, switches in (
     both = change(1.5, "limIn", 0)
     for key, to in switches:
         both += change(1.5, key, to)
-    c15.append((name, render("c15_both", sig, FS, par(**kw), both), render("c15_alone", sig, FS, par(**kw), change(1.5, "limIn", 0))))
+    c15.append((name, FS, render("c15_both", sig, FS, par(**kw), both)))
 # ... COMPRESS IN out (with LIMIT IN out, or alone) together with a lower OUTPUT: a level-matched A / B against "everything
-# off". OUTPUT moves evenly in gain, in dB fastest at the end of its 20 ms, faster than the section lets go (5 ms): the
-# level may dip there for a few milliseconds.
-c15_off = []
+# off"
 for name, sig, kw, switches in (
         ("both sections out, GAIN 0, LEVEL -18, 1 kHz 0 dBFS: OUTPUT +12 -> -6", sine(FS, 1000, 3.0, 0.0),
          dict(gain=0, level=0, limIn=1, output=12.0), [("compIn", 0), ("limIn", 0), ("output", -6.0)]),
@@ -606,18 +600,40 @@ for name, sig, kw, switches in (
     both = []
     for key, to in switches:
         both += change(1.5, key, to)
-    c15_off.append((name, render("c15_off", sig, FS, par(**kw), both)))
+    c15.append((name, FS, render("c15_off", sig, FS, par(**kw), both)))
+# ... MIX and OUTPUT with the levers, GAIN against OUTPUT, THRESHOLD and LEVEL with a gain; also at 96 and 192 kHz, where
+# the filters' delay between the bridge and OUTPUT is another one (OUTPUT has to wait for the audio)
+for fs, name, lv, kw, switches in (
+        (48000, "both out, MIX 100 -> 0, OUTPUT +12 -> -12", 0.0, dict(gain=0, level=0, limIn=1, output=12.0),
+         [("compIn", 0), ("limIn", 0), ("mix", 0.0), ("output", -12.0)]),
+        (48000, "LIMIT IN in, GAIN 0 -> +20", -10.0, dict(level=0), [("limIn", 1), ("gain", 10)]),
+        (48000, "THRESHOLD -42 -> -12, GAIN +20 -> 0", -6.0, dict(thresh=0, ratio=4, gain=10), [("thresh", 15), ("gain", 0)]),
+        (48000, "THRESHOLD -12 -> -42, GAIN 0 -> +20", -6.0, dict(thresh=15, ratio=4, gain=0), [("thresh", 0), ("gain", 10)]),
+        (48000, "LEVEL -18 -> -7, OUTPUT +11 -> 0", 0.0, dict(gain=0, level=0, limIn=1, output=11.0), [("level", 22), ("output", 0.0)]),
+        (48000, "MIX 0 -> 100, OUTPUT 0 -> +12", -6.0, dict(thresh=0, ratio=4, mix=0.0), [("mix", 100.0), ("output", 12.0)]),
+        *[(fs, "both out, OUTPUT +12 -> -6", 0.0, dict(gain=0, level=0, limIn=1, output=12.0), [("compIn", 0), ("limIn", 0), ("output", -6.0)])
+          for fs in (44100, 96000, 192000)],
+        *[(fs, "GAIN 0 -> +20, OUTPUT +12 -> -8 (the same level)", -30.0, dict(gain=0, output=12.0), [("gain", 10), ("output", -8.0)])
+          for fs in (44100, 48000, 96000, 192000)]):
+    several = []
+    for key, to in switches:
+        several += change(1.5, key, to)
+    c15.append((f"{fs / 1000:g} kHz: {name}", fs, render("c15_more", sine(fs, 1000, 3.0, lv), fs, par(**kw), several)))
+# ... OUTPUT alone and GAIN alone, 6 dB up at the same moment: both reach the audio at the same sample
+c15_step = [(fs, *[render("c15_step", sine(fs, 1000, 2.0, -30.0), fs, par(gain=0, sat=0, output=0.0), change(1.0, key, to))
+                   for key, to in (("gain", 3), ("output", 6.0))]) for fs in (44100, 48000, 96000, 192000)]
 # ... COMPRESS IN out and LIMIT IN out one block of 64 samples apart
 c15_split = render("c15_split", sine(FS, 1000, 3.0, -10.0), FS, par(thresh=8, ratio=3, gain=10, level=0, limIn=1),
                    ["--block", "64"] + change(1.5, "compIn", 0) + change(1.5 + 64.0 / FS, "limIn", 0))
-# ... while a host automates OUTPUT downwards without a pause: the limiter is out after 20 ms all the same
+# ... while a host automates OUTPUT downwards without a pause: the limiter is out after 20 ms all the same (a switch is a
+# cross-fade, and one that comes during another waits for its end: it must not wait for the end of the automation)
 c15_ride = []
 for lim in (1, 0):
     ride = change(1.0, "limIn", 0) + change(1.0, "gain", 0)
     for j in range(170):
         ride += change(1.0 + 512.0 * j / FS, "output", 6.0 - 12.0 * j / 170)
     c15_ride.append(render("c15_ride", sine(FS, 1000, 3.0, -6.0), FS, par(gain=3, level=0, limIn=lim, crec=0, lrec=3, output=6.0), ride))
-# ... recorded only: MIX to 0 with a loud wet path, and GAIN down and up again 5 ms later
+# ... MIX to 0 with a loud wet path, and GAIN down and up again 5 ms later
 c15_mix = render("c15_mix", sine(FS, 1000, 3.0, -10.0), FS, par(gain=10, level=22, limIn=1), change(1.5, "limIn", 0) + change(1.5, "mix", 0.0))
 c15_updown = render("c15_updown", sine(FS, 1000, 3.0, -6.0), FS, par(gain=3, level=16, limIn=1),
                     ["--block", "240"] + change(1.5, "limIn", 0) + change(1.5, "gain", 0) + change(1.505, "gain", 3))
@@ -788,44 +804,29 @@ for name, k_out, k_gain in c12_low:
           f"(within 0.2 dB)", p_out <= p_gain + 0.2, f"{p_out:.2f} against {p_gain:.2f} dB")
 
 
-def lim_path(k):
-    """The level before a switch at 1.5 s, and the highest and the lowest it reaches in the second after it."""
-    e = envelope_db(out(k)[:, 0])
-    s0 = int(1.5 * FS) + int(result(k).get("latency", 0))
-    return float(np.median(e[s0 - FS // 4:s0 - FS // 20])), float(np.max(e[s0 - 100:s0 + FS])), float(np.min(e[s0 - 100:s0 + FS]))
-
-
-for name, g, k_in, k_up, k_out, k_down in c12_lim:
-    _, hi_in, _ = lim_path(k_in)
-    _, hi_up, _ = lim_path(k_up)
-    before, _, lo_out = lim_path(k_out)
-    _, _, lo_down = lim_path(k_down)
-    check(f"C12 {name}, the limiter holding: COMPRESS IN off -> on goes no higher than GAIN 0 -> +{2 * g} (within 0.2 dB)",
-          hi_in <= hi_up + 0.2, f"highest {hi_in:.2f} against {hi_up:.2f} dBFS")
-    check(f"C12 {name}, the limiter holding: COMPRESS IN on -> off goes no lower than GAIN +{2 * g} -> 0 (within 0.2 dB), "
-          f"and drops by no more than the make-up", lo_out >= lo_down - 0.2 and lo_out >= before - 2 * g - 0.2,
-          f"lowest {lo_out:.2f} against {lo_down:.2f} dBFS, from {before:.2f} dBFS")
-
-def switch_path(k):
+def switch_path(k, fs=FS):
     """The steady levels before and after a switch at 1.5 s and the highest and lowest level in the 0.1 s after it."""
     e = envelope_db(out(k)[:, 0])
-    s0 = int(1.5 * FS) + int(result(k).get("latency", 0))
-    seg = e[s0 - 100:s0 + FS // 10]
-    return float(np.median(e[s0 - FS // 4:s0 - FS // 20])), float(np.median(e[s0 + FS // 4:s0 + FS // 2])), float(np.max(seg)), float(np.min(seg))
+    s0 = int(1.5 * fs) + int(result(k).get("latency", 0))
+    seg = e[s0 - 100:s0 + fs // 10]
+    return float(np.median(e[s0 - fs // 4:s0 - fs // 20])), float(np.median(e[s0 + fs // 4:s0 + fs // 2])), float(np.max(seg)), float(np.min(seg))
 
 
-for name, k_both, k_alone in c15:
-    before, after, hi, lo = switch_path(k_both)
-    _, after1, hi1, _ = switch_path(k_alone)
-    over, under, allowed = hi - max(before, after), min(before, after) - lo, max(0.5, hi1 - after1 + 0.2)
-    check(f"C15 {name}, with LIMIT IN out: the level goes from {before:.2f} to {after:.2f} dBFS no further over both than LIMIT IN out "
-          f"alone goes over its new level (+0.2 dB), and not more than 0.5 dB under either", over <= allowed and under <= 0.5,
-          f"above {over:+.2f} dB (alone {hi1 - after1:+.2f}), below {under:+.2f} dB")
-for name, k in c15_off:
-    before, after, hi, lo = switch_path(k)
+for name, k in [("LIMIT IN out with MIX 100 -> 0 %, GAIN +20, LEVEL -7", c15_mix),
+                ("LIMIT IN out with GAIN +6 -> 0 and back 5 ms later", c15_updown)]:
+    c15.append((name, FS, k))
+for name, g, k_in, k_out in c12_lim:
+    c15.append((f"{name}, the limiter holding: COMPRESS IN in", FS, k_in))
+    c15.append((f"{name}, the limiter holding: COMPRESS IN out", FS, k_out))
+for name, fs, k in c15:
+    before, after, hi, lo = switch_path(k, fs)
     over, under = hi - max(before, after), min(before, after) - lo
-    check(f"C15 {name}: from {before:.2f} to {after:.2f} dBFS, no more than 0.5 dB over and 3.5 dB under both", over <= 0.5 and under <= 3.5,
+    check(f"C15 {name}: from {before:.2f} to {after:.2f} dBFS without passing either by more than 0.3 dB", over <= 0.3 and under <= 0.3,
           f"above {over:+.2f} dB, below {under:+.2f} dB")
+for fs, k_gain, k_output in c15_step:
+    half = [int(np.argmax(envelope_db(out(k)[:, 0])[int(0.9 * fs):int(1.2 * fs)] > -27.0)) for k in (k_gain, k_output)]
+    check(f"C15 {fs / 1000:g} kHz: OUTPUT and GAIN, 6 dB up at the same moment, are half way (+3 dB) at the same time (within 2 samples)",
+          abs(half[0] - half[1]) <= 2, f"{half[1] - half[0]:+d} samples")
 before, after, hi, lo = switch_path(c15_split)
 check("C15 COMPRESS IN out, LIMIT IN out 64 samples later (GAIN +20): no more than 0.5 dB over either level", hi - max(before, after) <= 0.5,
       f"above {hi - max(before, after):+.2f} dB, below {min(before, after) - lo:+.2f} dB")
@@ -834,10 +835,6 @@ ra, rb = int(1.1 * FS) + int(result(c15_ride[0]).get("latency", 0)), int(2.6 * F
 gap = float(np.max(np.abs(ride[0][ra:rb] - ride[1][ra:rb])))
 check("C15 LIMIT IN and GAIN +6 out while OUTPUT is automated downwards for 1.8 s: from 0.1 s on the level is that without the limiter "
       "(within 0.2 dB)", gap <= 0.2, f"largest difference {gap:.3f} dB")
-for name, k in (("MIX 100 -> 0 %, GAIN +20, LEVEL -7", c15_mix), ("GAIN +6 -> 0 and back 5 ms later", c15_updown)):
-    before, after, hi, lo = switch_path(k)
-    print(f"[info] C15 LIMIT IN out with {name}: {before:.2f} -> {after:.2f} dBFS, above {hi - max(before, after):+.2f} dB, "
-          f"below {min(before, after) - lo:+.2f} dB")
 
 ys = out(c13_silence)
 check("C13 a new instance given silence gives silence (exactly 0)", float(np.max(np.abs(ys))) == 0.0, f"peak {np.max(np.abs(ys)):.3e}")

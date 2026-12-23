@@ -65,7 +65,6 @@ struct AutoRecovery { double tau1, tau2, tauS; };     // seconds
 constexpr AutoRecovery kAutoRecovery[2] = { { 0.1142857, 0.8, 1.75 },     // A1: about 0.1 s after a short peak, 2 s after a long one
                                             { 0.0571429, 0.4, 4.375 } };  // A2: 0.05 s / 5 s
 constexpr double kAutoFastS[2] = { 0.1, 0.05 }, kAutoSlowS[2] = { 2.0, 5.0 };   // the times the hint texts name
-constexpr double kSectionOffTau = 0.005;              // a section switched off lets go in 5 ms
 
 // Bridge
 constexpr double kBridgeA0 = 0.15;                    // peak of a 0 dBu sine in the bridge's own units
@@ -81,11 +80,16 @@ constexpr double kHfPoleHz = 50000.0, kHfPoleQ = 0.7, kHfPoleMaxOfRate = 0.45;
 // Smoothing
 constexpr double kRampSeconds = 0.020;
 constexpr double kDriveRampSeconds = 0.030;
+constexpr double kFadeSeconds = 0.020;                // the cross-fade when the settings are switched
+constexpr double kCellSeconds = 0.004;                // the level history a switch starts from
 
 //==============================================================================
 /** Gain reduction (dB) the side chain asks for at an overshoot of e dB at its input. Feedback form of a static
     curve with a quadratic knee K dB wide in the input domain (slope 1 at the threshold, 1/R from K over it). */
 double kneeGr (double e, double R, double K) noexcept;
+/** The same curve seen from the input: the gain reduction (dB) at which the feedback settles when the sound going into
+    the bridge is d dB over the threshold. */
+double settledGr (double d, double R, double K) noexcept;
 
 /** The bridge: solves u = x + m (tanh (x + b) - tb) / s2 for x (tb = tanh b, s2 = 1 - tb^2). Newton's method,
     at most 8 steps. iterations (if given) receives the number of steps taken. */
@@ -236,6 +240,11 @@ struct EngineSettings
     bool sat = true;
     double mix = 1.0;           // 0 .. 1
     double outputDb = 0.0;
+
+    /** Everything but DRIVE and SAT (those belong to the transformers and the class A stage, see GainPath). */
+    bool samePath (const EngineSettings&) const noexcept;
+    /** The settings the gain reduction depends on. */
+    bool sameReduction (const EngineSettings&) const noexcept;
 };
 
 /** One section of the side chain (compressor or limiter): two capacitors, v1 = the gain reduction (dB). */
@@ -244,15 +253,65 @@ struct Section
     double v1 = 0.0, v2 = 0.0;
 };
 
+/** What a section does with a detected level: its threshold, attack and recovery, for one sample period. */
+struct SectionTiming
+{
+    double thrDb = 0.0, ka = 0.0;
+    bool autoRec = false;
+    double k1 = 0.0, k2 = 0.0, ks = 0.0;
+    void setRecovery (int position, const double* fixedMs, double rate) noexcept;
+    void step (Section&, double D) const noexcept;
+};
+
+/** One setting's way from the bridge's input to the class A stage, and its OUTPUT gain: both side chains, the bridge,
+    the make-up, MIX. The engine has two of them. One is at work; while the settings are switched (see Engine::set) both
+    are, each with its own settings and its own gain reduction, and the engine cross-fades from one to the other. */
+struct GainPath
+{
+    void prepare (double hostRate, double internalRate, int numChannels) noexcept;
+    /** New settings. Ramped: GAIN, MIX, LINK and OUTPUT move to them in 20 ms; otherwise they are there at once. */
+    void set (const EngineSettings&, bool ramped) noexcept;
+    void resetChannel (int c) noexcept;
+    bool channelIsFinite (int c) const noexcept;
+
+    /** One sample at the internal rate: s[c] = the bridge's input, y[c] = compressed and mixed. Leaves the bridge's
+        distortion as it is in y in heat[c]. */
+    void process (const double* s, double wn, double* y) noexcept;
+
+    EngineSettings st;
+    double fsI = 192000.0;
+    int nCh = 2;
+
+    SectionTiming compT, limT;
+    double compThrLin = 1.0, limThrLin = 1.0, compRatio = 2.0;
+    Section comp[kMaxChannels], lim[kMaxChannels];
+    OnePoleHighPass slowHp[kMaxChannels];
+    BridgeCell bridge[kMaxChannels];
+    double cPrev[kMaxChannels] {}, lPrev[kMaxChannels] {};     // what the compressor / the limiter hears: the last sample
+    Ramp makeUp, mix, link;                                    // internal rate
+    Ramp output;                                               // host rate
+
+    // of the last sample
+    double cv[kMaxChannels] {};                                // the gain reduction, after the link (dB)
+    double heat[kMaxChannels] {};
+};
+
 class Engine
 {
 public:
     /** factor: the oversampling the caller applies between processInput and processOutput (1, 2, 4 or 8);
-        extraDelay: samples at the internal rate added at the end of processInternal (whole-sample latency). */
-    void prepare (double hostRate, int factor, int numChannels, int maxBlock, int extraDelay);
+        extraDelay: samples at the internal rate added at the end of processInternal (whole-sample latency);
+        outputDelay: samples at the host's rate the audio takes from processInternal to processOutput (the filter on the
+        way down and extraDelay). OUTPUT is held back by as much, so that it moves in step with GAIN and MIX. */
+    void prepare (double hostRate, int factor, int numChannels, int maxBlock, int extraDelay, int outputDelay = 0);
     /** Everything that remembers audio is cleared, the smoothed values start at the settings. */
     void reset (const EngineSettings&) noexcept;
-    void set (const EngineSettings&) noexcept;
+    /** The settings for the audio that follows, to be called for every block. A control that is turned moves there on its
+        own (a ramp, or the compressor's attack and recovery). COMPRESS IN and LIMIT IN, several controls at once, and
+        whatever comes from one switch of all the settings (atOnce: an A / B switch, Undo, a state loaded) are a
+        cross-fade of 20 ms from the old settings' sound to the new ones', whose gain reduction starts where it would be
+        had they been set all along. A switch during a cross-fade is taken up when that has ended. */
+    void set (const EngineSettings&, bool atOnce = false) noexcept;
 
     void processInput (double* const* ch, int n) noexcept;          // host rate, in place
     void processInternal (double* const* ch, int nInternal) noexcept; // host rate * factor, in place, nInternal = n * factor
@@ -275,76 +334,46 @@ public:
     void setStagesForTesting (bool transformers, bool amplifier) noexcept { useIron = transformers; useClassA = amplifier; }
 
 private:
-    void stepSection (Section&, double D, double ka, bool autoRec, double k1, double k2, double ks) noexcept;
-    void updateCoefficients() noexcept;
-    double nextMakeUp (int c, double cvNow, double limCvNow) noexcept;
-    void armRelease (bool limiterOut, bool compressorOut, bool compressorIn) noexcept;
-    void paceRelease (int c, int h, double mixNow) noexcept;
-    double compShareOf (int c) const noexcept;
+    static bool isSwitch (const EngineSettings& from, const EngineSettings& to) noexcept;
+    void startFade (const EngineSettings&) noexcept;
+    void settle (GainPath&) const noexcept;
+    void endCell() noexcept;
+    double fadeWeight (int internalSample) const noexcept;
 
     double fs = 48000.0, fsI = 192000.0;
     int factor = 4, nCh = 2, maxBlock = 512;
     bool useIron = true, useClassA = true;
-    EngineSettings st;
 
     // host rate
     Biquad dcIn[kMaxChannels], dcOut[kMaxChannels];
     Iron ironIn[kMaxChannels], ironOut[kMaxChannels];
-    Ramp drive, sat, output;
-    std::vector<double> driveNow, satNow;   // per host sample of the block (used again at the internal rate and after it)
-    std::vector<double> outNow;             // OUTPUT's gain, the same way
+    Ramp drive, sat;
+    std::vector<double> driveNow, satNow;       // per host sample of the block (used again at the internal rate and after it)
+    std::vector<double> outNow, outNew, outOld; // OUTPUT's gain, the same way: applied, and (cross-fade) of the two settings
+    std::vector<double> outRing;                // OUTPUT's gain, on its way with the audio to processOutput
+    int outPos = 0;
 
     // internal rate
-    OnePoleHighPass slowHp[kMaxChannels];
-    Section comp[kMaxChannels], lim[kMaxChannels];
-    BridgeCell bridge[kMaxChannels];
+    GainPath path[2];
+    int current = 0;                            // the path at work; the other one is the old settings' during a cross-fade
+    bool fading = false, switchPending = false;
+    int fadePos = 0, fadeSamples = 1;           // internal samples
     ClassAStage classA[kMaxChannels];
     Biquad hfPole[kMaxChannels];
-    double cPrev[kMaxChannels] {}, lPrev[kMaxChannels] {};
-    Ramp mix, linkRamp;
-
-    /** The make-up gain of one channel. It follows GAIN with a 20 ms ramp; while COMPRESS IN switches, the part of it
-        that matches the compressor's share of the gain reduction moves with that share instead (see nextMakeUp). */
-    struct MakeUp
-    {
-        Ramp ramp;                             // linear in gain. COMPRESS in: towards GAIN. Switched out: from what the
-                                               // make-up was over the compressor's share then, down to 1
-        double gain = 1.0;                     // applied
-        double outShare = 0.0;                 // switched out: the share still going (dB)
-        double outRatio = 0.0;                 // ... and the make-up that goes with it, per dB of it
-        double lastShare = 0.0;                // ... the compressor's share at the last sample
-        double startDb = 0.0, startShare = 0.0;   // switched in: the make-up and the compressor's share (dB) then
-        bool comingIn = false;
-    };
-    MakeUp makeUp[kMaxChannels];
-    bool makeUpIn = true;                      // COMPRESS IN as the make-up last saw it
-    bool makeUpLimIn = false;                  // LIMIT IN when COMPRESS IN last switched
-    double makeUpTargetDb = 0.0;
-    /** LIMIT IN or COMPRESS IN switched out together with a lower GAIN, OUTPUT or MIX (see armRelease). */
-    struct PacedRelease
-    {
-        double lim0 = 0.0, comp0 = 0.0;        // the reduction (dB) of the section(s) switched out, at the switch
-        double makeUpDb0 = 0.0;                // the make-up (dB) then
-        double taken = 0.0;                    // dB the ramps have taken away since
-        int left = 0;                          // internal samples to go; 0 = not paced
-    };
-    PacedRelease release[kMaxChannels];
-    double relOutDb0 = 0.0, relMix0 = 1.0;     // OUTPUT (dB) and MIX at that switch
-    int releaseSamples = 1;                    // the 20 ms the ramps take, at the internal rate
-    // the reduction the bridge applies and the limiter's own part of it (linked, dB), last sample
-    double lastCv[kMaxChannels] {}, lastLimCv[kMaxChannels] {};
     std::vector<double> delayLine[kMaxChannels];
     int delayLen = 0, delayPos = 0;
 
-    // side chain coefficients
-    double compThrLin = 1.0, compThrDb = 0.0, compRatio = 2.0, compKa = 0.0;
-    double limThrLin = 1.0, limThrDb = 0.0, limKa = 0.0;
-    bool compAuto = false, limAuto = false;
-    double compK1 = 0.0, compK2 = 0.0, compKs = 0.0, limK1 = 0.0, limK2 = 0.0, limKs = 0.0, offK1 = 0.0;
+    /** The level (dB, peaks) at the bridge's input in the last seconds, in steps of 4 ms: full band, and as a compressor
+        with the Slow attack hears it. A switch works out from it where the new settings' gain reduction would be. */
+    struct Cell { float full = -200.0f, slow = -200.0f; };
+    static constexpr int kCells = 1024;
+    std::vector<Cell> cells[kMaxChannels];
+    OnePoleHighPass cellHp[kMaxChannels];
+    double cellFull[kMaxChannels] {}, cellSlow[kMaxChannels] {};    // the step under way (linear)
+    int cellPos = 0, cellCount = 0, cellSamples = 192, cellFill = 0;
 
     // HEAT, per channel over a block
     double eA[kMaxChannels] {}, eB[kMaxChannels] {}, eI[kMaxChannels] {}, eY[kMaxChannels] {};
-    int blockN = 0;
 };
 
 } // namespace kohaku

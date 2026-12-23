@@ -107,22 +107,18 @@ where the pole's delay is shorter than the high-passes' lead, it is up to 0.011 
   sound passes before it acts, so the output can go over LEVEL, and over 0 dBFS. To use it as an output ceiling,
   keep MIX at 100 % (MIX blends in signal the limiter has not seen).
 - **GAIN works only while COMPRESS is in**, as on the hardware of this kind; with COMPRESS out its knob is shown dim.
-- **Switching COMPRESS in or out with GAIN up** moves the make-up with the compressor's part of the gain reduction,
-  and any make-up beyond that part over 20 ms as a turn of GAIN would, so the level goes from the one setting's to
-  the other's without a swell or a dip (in the 26 switches the tests measure, at most 0.3 dB past either level). On
-  very low notes a 20 ms change of level, from this as from a turn of GAIN, leaves the wave lopsided for a few cycles
-  (the high-passes after it): with GAIN +20 at 20 to 50 Hz, half-cycle peaks up to about 2 dB off the new level,
-  measured. While LIMIT is holding the level down, the limiter has to follow the make-up as it follows a turn of
-  GAIN, and the level moves no more than with that turn (measured): switched in, it rises for a moment until the
-  limiter has caught the added make-up (by up to 2.5 dB in the settings measured, with GAIN +20 on a 100 Hz tone);
-  switched out, it drops by up to the make-up taken away and comes back as the limiter recovers (its RECOVERY
-  time).
-- **Switching LIMIT or COMPRESS out together with a lower GAIN, OUTPUT or MIX** (an A / B switch or an Undo does that):
-  for the 20 ms those take, the section gives back only as many dB as they have taken away. With LIMIT out and COMPRESS
-  still in, the compressor catching up is still heard, as when LIMIT is switched out alone (up to 2.6 dB over the
-  louder setting in the six switches measured). With COMPRESS out and a lower OUTPUT the level goes no more than
-  0.3 dB over the louder setting (1 dB at a host rate of 192 kHz), but it can dip near the end of the 20 ms: by 0.1 to 1.5 dB with OUTPUT 6 to 14 dB lower, by 3 dB for
-  8 ms with OUTPUT 18 dB lower.
+- **Switching is a cross-fade.** COMPRESS IN, LIMIT IN, and everything that sets several controls at once (A / B, Undo /
+  Redo, a state loaded, a host moving two of them in one block) go from the old settings' sound to the new ones' in
+  20 ms: for that time both are computed side by side, each with its own gain reduction and gains. The level stays
+  between the two (measured: no more than 0.3 dB past either). The new settings' gain reduction starts where it would be
+  had they been set all along, worked out from the level of the last 4 seconds: on a made-up voice, 60 random pairs of
+  settings, 95 % of the level (steps of 10 ms) was within 0.4 dB of that from the end of the cross-fade on, the largest
+  difference 1.2 dB.
+- **Turning one knob is not a switch.** THRESHOLD, RATIO or LEVEL turned by hand or automated work as on the hardware:
+  the compressor follows with its attack and recovery.
+- **Very low notes and quick changes of level.** On 20 to 50 Hz a 20 ms change of level, from a lever as from a turn of
+  GAIN, leaves the wave lopsided for a few cycles (the high-passes after it): with GAIN +20, half-cycle peaks up to 3.5 dB
+  under the new level, measured.
 - **The bridge's distortion grows with the gain reduction and with the level.** Measured with the defaults
   (THRESHOLD −18 dBFS, 2:1): 1 kHz at −18 dBFS (no reduction) 0.004 % THD; at −6 dBFS (about 4.5 dB of reduction)
   1.0 %; at 0 dBFS (about 7 dB) 3.0 %, mostly 3rd harmonic. SAT off takes the harmonics out and leaves the
@@ -148,6 +144,28 @@ Undo / Redo, A / B and the host's reset(). CI runs all of it on macOS (VST3 and 
 (VST3), and the name check (`tests/name_check.sh`) on every file and commit message. Through the Audio Unit the
 64-bit renders run in 32-bit (JUCE 9.0.6's Audio Unit hosting, which `KohakuHost` uses, has no 64-bit
 processing: read in its sources).
+
+## Changes in 1.0.2
+
+Fixed:
+
+- Several controls switched at once (an A / B switch, Undo / Redo, a state loaded, or a host moving them together) could
+  still let a burst or a dip through: up to 9.7 dB over both settings (LIMIT and COMPRESS out, MIX 100 to 0 %, OUTPUT +12 to
+  -12 dB; GAIN 0 to +20 dB against OUTPUT +12 to -8 dB) and up to 9.3 dB under both (THRESHOLD -42 to -12 with GAIN +20 to 0),
+  measured. Such a switch is now a cross-fade between two complete gain paths: in the 33 measured, at 44.1 to 192 kHz, the
+  level goes no more than 0.3 dB past either setting.
+- After an A / B switch or an Undo to a higher THRESHOLD or a lower RATIO the sound stayed too quiet until the old gain
+  reduction had recovered (with RECOVERY A1 for more than a second). The new settings now start from the gain reduction
+  they would have by then, worked out from the level of the last 4 seconds.
+- COMPRESS switched out while LIMIT was holding the level down made it drop, by up to 18.5 dB with GAIN +20 (measured),
+  until the limiter had recovered. It now stays where it was.
+- OUTPUT acted about 0.5 ms (24 samples) before GAIN and MIX at 44.1 / 48 kHz, 0.2 ms (19 samples) at 96 kHz, so moves
+  of them against each other did not cancel on the way. All three now reach the audio at the same sample.
+
+Changed: about 15 % less CPU at the default settings (46.8 to 39.9 ms per second of stereo audio at 48 kHz, measured
+side by side with 1.0.1). A single knob that is turned moves the sound as before, and with nothing switched the sound is
+that of 1.0.1: of the 508 such renders of the test suite 469 are identical sample for sample, in the others the
+difference is at least 178 dB under the signal (RMS).
 
 ## Changes in 1.0.1
 

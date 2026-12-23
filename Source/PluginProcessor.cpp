@@ -54,6 +54,31 @@ namespace
                 return f;
         return 8;
     }
+
+    /** How much of the oversampling's latency is on the way up (host samples): where an impulse's peak comes out. JUCE
+        only tells the sum of both ways, whose filters differ in length. */
+    int measureUpsamplingDelay (juce::dsp::Oversampling<double>& os, int channels, int maxBlock, int factor)
+    {
+        juce::AudioBuffer<double> b (channels, maxBlock);
+        b.clear();
+        b.setSample (0, 0, 1.0);
+        double peak = 0.0;
+        int at = 0;
+        const int blocks = (int) std::ceil (os.getLatencyInSamples() / maxBlock) + 1;
+        for (int k = 0; k < blocks; ++k)
+        {
+            const auto up = os.processSamplesUp (juce::dsp::AudioBlock<const double> (b));
+            for (int i = 0; i < (int) up.getNumSamples(); ++i)
+                if (const double v = std::abs (up.getSample (0, i)); v > peak)
+                {
+                    peak = v;
+                    at = k * maxBlock * factor + i;
+                }
+            b.clear();
+        }
+        os.reset();
+        return juce::roundToInt ((double) at / factor);
+    }
 }
 
 /** While one of these exists the audio thread keeps the settings it had (a count: loading a state and an A / B
@@ -72,12 +97,17 @@ struct KohakuAudioProcessor::SettingsChange
 
 const EngineSettings& KohakuAudioProcessor::takeSettings() noexcept
 {
+    settingsSwitched = false;
     if (settingsWriters.load() == 0)
     {
         const auto version = settingsVersion.load();
         const auto s = readSettings();
         if (settingsWriters.load() == 0 && settingsVersion.load() == version)
+        {
             lastSettings = s;
+            settingsSwitched = version != lastSettingsVersion;
+            lastSettingsVersion = version;
+        }
     }
     return lastSettings;
 }
@@ -166,8 +196,9 @@ void KohakuAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
         latency = juce::roundToInt (filters + (double) osDelay / factor);
     }
     setLatencySamples (latency);
+    const int upDelay = oversampling != nullptr ? measureUpsamplingDelay (*oversampling, numCh, maxBlock, factor) : 0;
 
-    engine.prepare (sampleRate, factor, numCh, maxBlock, osDelay);
+    engine.prepare (sampleRate, factor, numCh, maxBlock, osDelay, juce::jmax (0, latency - upDelay));
     work.setSize (kMaxChannels, maxBlock);
     dryNow.setSize (kMaxChannels, maxBlock);
     dryRing.setSize (kMaxChannels, juce::jmax (1, latency));
@@ -232,7 +263,8 @@ void KohakuAudioProcessor::processAny (juce::AudioBuffer<Float>& buffer)
     if (resetPending.exchange (false) && nowMs() - lastBlockMs.load() >= stoppedAfterMs)
         resetState();
 
-    engine.set (takeSettings());
+    const auto& settings = takeSettings();
+    engine.set (settings, settingsSwitched);
     const bool bypassOn = raw[rBypass]->load() > 0.5f;
     bypassRamp.setTarget (bypassOn ? 1.0 : 0.0);
 

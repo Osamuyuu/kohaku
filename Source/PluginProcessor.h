@@ -123,7 +123,9 @@ private:
     struct SettingsChange;
     std::atomic<int> settingsWriters { 0 };
     std::atomic<juce::uint32> settingsVersion { 0 };
-    kohaku::EngineSettings lastSettings;                      // audio thread
+    kohaku::EngineSettings lastSettings;                      // audio thread, these three
+    juce::uint32 lastSettingsVersion = 0;
+    bool settingsSwitched = false;                            // the settings just taken include such a change
     const kohaku::EngineSettings& takeSettings() noexcept;
 
     kohaku::Engine engine;

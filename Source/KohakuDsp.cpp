@@ -30,6 +30,16 @@ double kneeGr (double e, double R, double K) noexcept
     return c * (d - 0.5 * K);
 }
 
+double settledGr (double d, double R, double K) noexcept
+{
+    if (d <= 0.0)
+        return 0.0;
+    const double c = 1.0 - 1.0 / R;
+    if (K <= 0.0 || d >= K)
+        return c * (d - 0.5 * K);
+    return c * d * d / (2.0 * K);
+}
+
 // u = x + m * (tanh (x + b) - tb) / s2. f' >= 1, so every step is defined. The start is the small-signal answer
 // plus its first correction, kept between G u and u. The error after a step of dx is less than dx^2 (|f'' / 2 f'| =
 // m |tanh| sech^2 / (s2 + m sech^2) < 1), so the loop ends as soon as that is under 1e-10 of x, without the further
@@ -238,241 +248,42 @@ double BridgeCell::process (double s, double G, double cvDb, double wn) noexcept
 }
 
 //==============================================================================
-void Engine::prepare (double hostRate, int f, int numChannels, int maxBlockSize, int extraDelay)
+bool EngineSettings::samePath (const EngineSettings& o) const noexcept
 {
-    fs = hostRate;
-    factor = std::max (1, f);
-    fsI = fs * factor;
-    nCh = std::clamp (numChannels, 1, kMaxChannels);
-    maxBlock = std::max (1, maxBlockSize);
-    driveNow.assign ((size_t) maxBlock, 1.0);
-    satNow.assign ((size_t) maxBlock, 1.0);
-    outNow.assign ((size_t) maxBlock, 1.0);
-    releaseSamples = std::max (1, (int) std::lround (kRampSeconds * fsI));
-
-    for (int c = 0; c < kMaxChannels; ++c)
-    {
-        dcIn[c] = Biquad::highPass (2.0, fs);
-        dcOut[c] = Biquad::highPass (2.0, fs);
-        ironIn[c].prepare (fs, kInputIron);
-        ironOut[c].prepare (fs, kOutputIron);
-        slowHp[c].setup (kSlowHighPassHz, fsI);
-        bridge[c].prepare (fsI);
-        classA[c].prepare (fsI);
-        hfPole[c] = Biquad::lowPass (std::min (kHfPoleHz, kHfPoleMaxOfRate * fsI), kHfPoleQ, fsI);
-        delayLine[c].assign ((size_t) std::max (1, extraDelay), 0.0);
-    }
-    delayLen = std::max (0, extraDelay);
-    delayPos = 0;
-
-    drive.setup (fs, kDriveRampSeconds, true);
-    sat.setup (fs, kRampSeconds);
-    output.setup (fs, kRampSeconds);
-    for (auto& m : makeUp)
-        m.ramp.setup (fsI, kRampSeconds);
-    mix.setup (fsI, kRampSeconds);
-    linkRamp.setup (fsI, kRampSeconds);
-    offK1 = coeff (kSectionOffTau, fsI);
-    reset (st);
+    return compIn == o.compIn && threshold == o.threshold && ratio == o.ratio && compSlow == o.compSlow
+        && compRecovery == o.compRecovery && gain == o.gain && limIn == o.limIn && limLevel == o.limLevel && limSlow == o.limSlow
+        && limRecovery == o.limRecovery && link == o.link && mix == o.mix && outputDb == o.outputDb;
 }
 
-void Engine::updateCoefficients() noexcept
+bool EngineSettings::sameReduction (const EngineSettings& o) const noexcept
 {
-    const int r = std::clamp (st.ratio, 0, kNumRatios - 1);
-    compThrDb = thresholdDb (std::clamp (st.threshold, 0, kNumThresholds - 1));
-    compThrLin = dbToGain (compThrDb);
-    compRatio = kRatios[r];
-    compKa = coeff ((st.compSlow ? kCompAttackSlowMs[r] : kCompAttackFastMs[r]) * 1.0e-3, fsI);
-    const int cr = std::clamp (st.compRecovery, 0, kNumRecoveries - 1);
-    compAuto = cr >= kAuto1;
-    if (compAuto)
+    const bool sameComp = compIn == o.compIn
+        && (! compIn || (threshold == o.threshold && ratio == o.ratio && compSlow == o.compSlow && compRecovery == o.compRecovery));
+    const bool sameLim = limIn == o.limIn        // (the limiter hears the make-up)
+        && (! limIn || (limLevel == o.limLevel && limSlow == o.limSlow && limRecovery == o.limRecovery && (compIn ? gain : 0) == (o.compIn ? o.gain : 0)));
+    return sameComp && sameLim && link == o.link;
+}
+
+//==============================================================================
+void SectionTiming::setRecovery (int position, const double* fixedMs, double rate) noexcept
+{
+    const int r = std::clamp (position, 0, kNumRecoveries - 1);
+    autoRec = r >= kAuto1;
+    if (autoRec)
     {
-        const auto& a = kAutoRecovery[cr - kAuto1];
-        compK1 = coeff (a.tau1, fsI);
-        compK2 = coeff (a.tau2, fsI);
-        compKs = coeff (a.tauS, fsI);
+        const auto& a = kAutoRecovery[r - kAuto1];
+        k1 = coeff (a.tau1, rate);
+        k2 = coeff (a.tau2, rate);
+        ks = coeff (a.tauS, rate);
     }
     else
     {
-        compK1 = coeff (kCompRecoveryMs[cr] * 1.0e-3, fsI);
-        compK2 = compKs = 0.0;
-    }
-
-    limThrDb = limLevelDb (std::clamp (st.limLevel, 0, kNumLimLevels - 1));
-    limThrLin = dbToGain (limThrDb);
-    limKa = coeff ((st.limSlow ? kLimAttackSlowMs : kLimAttackFastMs) * 1.0e-3, fsI);
-    const int lr = std::clamp (st.limRecovery, 0, kNumRecoveries - 1);
-    limAuto = lr >= kAuto1;
-    if (limAuto)
-    {
-        const auto& a = kAutoRecovery[lr - kAuto1];
-        limK1 = coeff (a.tau1, fsI);
-        limK2 = coeff (a.tau2, fsI);
-        limKs = coeff (a.tauS, fsI);
-    }
-    else
-    {
-        limK1 = coeff (kLimRecoveryMs[lr] * 1.0e-3, fsI);
-        limK2 = limKs = 0.0;
+        k1 = coeff (fixedMs[r] * 1.0e-3, rate);
+        k2 = ks = 0.0;
     }
 }
 
-void Engine::set (const EngineSettings& s) noexcept
-{
-    const bool limiterOut = st.limIn && ! s.limIn, compressorOut = makeUpIn && ! s.compIn;
-    const bool compressorIn = ! makeUpIn && s.compIn;
-    st = s;
-    updateCoefficients();
-    drive.setTarget (dbToGain (std::clamp (st.driveDb, kDriveMinDb, kDriveMaxDb)));
-    sat.setTarget (st.sat ? 1.0 : 0.0);
-    output.setTarget (dbToGain (std::clamp (st.outputDb, kOutputMinDb, kOutputMaxDb)));
-    mix.setTarget (std::clamp (st.mix, 0.0, 1.0));
-    linkRamp.setTarget (st.link && nCh == 2 ? 1.0 : 0.0);
-
-    // make-up: GAIN only while COMPRESS is in
-    makeUpTargetDb = st.compIn ? gainDb (std::clamp (st.gain, 0, kNumGains - 1)) : 0.0;
-    const double target = dbToGain (makeUpTargetDb);
-    if (st.compIn != makeUpIn)
-    {
-        makeUpIn = st.compIn;
-        makeUpLimIn = st.limIn;     // (what the limiter holds counts as staying only while LIMIT is in)
-        for (int c = 0; c < kMaxChannels; ++c)
-        {
-            auto& m = makeUp[c];
-            m.comingIn = makeUpIn;
-            if (makeUpIn)
-            {
-                m.startDb = gainToDb (m.gain);
-                m.startShare = compShareOf (c);
-                m.ramp.setCurrentAndTarget (m.gain);
-                m.ramp.setTarget (target);
-            }
-            else
-            {
-                // as much of the make-up as the reduction that goes away with the compressor goes with it; whatever
-                // is over that ramps out like a GAIN change
-                const double nowDb = std::max (0.0, gainToDb (m.gain)), share = compShareOf (c);
-                const double matched = std::min (nowDb, share);
-                m.outShare = m.lastShare = share;
-                m.outRatio = share > 0.0 ? matched / share : 0.0;
-                m.ramp.setCurrentAndTarget (dbToGain (nowDb - matched));
-                m.ramp.setTarget (1.0);
-            }
-        }
-    }
-    else if (makeUpIn)
-    {
-        for (auto& m : makeUp)
-            m.ramp.setTarget (target);
-    }
-
-    for (auto& r : release)     // a section that is in moves by itself
-    {
-        if (st.limIn)
-            r.lim0 = 0.0;
-        if (st.compIn)
-            r.comp0 = 0.0;
-    }
-    if (limiterOut || compressorOut)
-        armRelease (limiterOut, compressorOut, compressorIn);
-}
-
-// LIMIT IN or COMPRESS IN switched out lets go in 5 ms, GAIN, OUTPUT and MIX take 20 ms. Changed together (an A / B
-// switch, Undo), the reduction would be gone long before the level it was holding down is: a burst of up to 18 dB over
-// both settings. So the section then gives back only as many dB as the ramps have taken away so far, for the 20 ms they
-// last. (A limit in time, not "while a ramp moves": a host that automates OUTPUT keeps that ramp moving for as long as
-// it likes.) COMPRESS IN out takes the make-up along with the reduction by itself (nextMakeUp), and COMPRESS IN in
-// brings it: with those only a lower OUTPUT or MIX calls for this.
-void Engine::armRelease (bool limiterOut, bool compressorOut, bool compressorIn) noexcept
-{
-    const bool outDown = output.isMoving() && output.getTarget() < output.getCurrent();
-    const bool mixDown = mix.isMoving() && mix.getTarget() < mix.getCurrent();
-    for (int c = 0; c < kMaxChannels; ++c)
-    {
-        const auto& m = makeUp[c];
-        const bool makeUpDown = compressorOut || compressorIn ? false
-                              : makeUpIn ? m.ramp.isMoving() && m.ramp.getTarget() < m.gain
-                                         : m.ramp.isMoving() || m.outShare > 0.0;
-        if (outDown || mixDown || makeUpDown)
-        {
-            auto& r = release[c];
-            const bool running = r.left > 0;        // (the other section went out a moment ago: it goes on)
-            r = { limiterOut || (running && r.lim0 > 0.0) ? lim[c].v1 : 0.0, compressorOut || (running && r.comp0 > 0.0) ? comp[c].v1 : 0.0,
-                  gainToDb (m.gain), 0.0, releaseSamples };
-        }
-    }
-    relOutDb0 = gainToDb (output.getCurrent());
-    relMix0 = mix.getCurrent();
-}
-
-void Engine::paceRelease (int c, int h, double mixNow) noexcept
-{
-    auto& r = release[c];
-    if (r.left <= 0 || --r.left <= 0)
-        return;
-    double down = std::max (0.0, r.makeUpDb0 - gainToDb (makeUp[c].gain))
-                + std::max (0.0, relOutDb0 - gainToDb (outNow[(size_t) h]));
-    if (relMix0 > 0.0)
-        down += std::max (0.0, gainToDb (relMix0 / std::max (mixNow, 1.0e-9)));
-    r.taken = std::max (r.taken, down);       // (GAIN turned up again does not bring reduction back)
-    lim[c].v1 = std::max (lim[c].v1, r.lim0 - r.taken);
-    comp[c].v1 = std::max (comp[c].v1, r.comp0 - r.taken);
-}
-
-void Engine::reset (const EngineSettings& s) noexcept
-{
-    set (s);
-    for (auto* r : { &drive, &sat, &output, &mix, &linkRamp })
-        r->setCurrentAndTarget (r->getTarget());
-    makeUpLimIn = st.limIn;
-    for (auto& m : makeUp)
-    {
-        m.gain = dbToGain (makeUpTargetDb);
-        m.ramp.setCurrentAndTarget (m.gain);
-        m.outShare = m.outRatio = m.lastShare = 0.0;
-        m.comingIn = false;
-    }
-    for (int c = 0; c < kMaxChannels; ++c)
-        resetChannel (c);
-    delayPos = 0;
-    for (int c = 0; c < kMaxChannels; ++c)
-        grDb[c] = 0.0;
-    compGrDb = limGrDb = 0.0;
-    heatDb = -120.0;
-}
-
-void Engine::resetChannel (int c) noexcept
-{
-    dcIn[c].reset();
-    dcOut[c].reset();
-    ironIn[c].reset();
-    ironOut[c].reset();
-    slowHp[c].reset();
-    comp[c] = {};
-    lim[c] = {};
-    bridge[c].reset();
-    classA[c].reset();
-    hfPole[c].reset();
-    cPrev[c] = lPrev[c] = 0.0;
-    lastCv[c] = lastLimCv[c] = 0.0;
-    release[c] = {};
-    std::fill (delayLine[c].begin(), delayLine[c].end(), 0.0);
-    eA[c] = eB[c] = eI[c] = eY[c] = 0.0;
-}
-
-bool Engine::channelIsFinite (int c) const noexcept
-{
-    bool ok = dcIn[c].isFinite() && dcOut[c].isFinite() && ironIn[c].isFinite() && ironOut[c].isFinite()
-           && std::isfinite (slowHp[c].xPrev) && std::isfinite (slowHp[c].yPrev)
-           && std::isfinite (comp[c].v1) && std::isfinite (comp[c].v2) && std::isfinite (lim[c].v1) && std::isfinite (lim[c].v2)
-           && bridge[c].hpB.isFinite() && classA[c].hpE.isFinite() && hfPole[c].isFinite()
-           && std::isfinite (cPrev[c]) && std::isfinite (lPrev[c]);
-    for (double v : delayLine[c])
-        ok = ok && std::isfinite (v);
-    return ok;
-}
-
-void Engine::stepSection (Section& q, double D, double ka, bool autoRec, double k1, double k2, double ks) noexcept
+void SectionTiming::step (Section& q, double D) const noexcept
 {
     q.v1 += ka * std::max (0.0, D - q.v1) - k1 * (q.v1 - q.v2);
     if (autoRec)
@@ -485,52 +296,327 @@ void Engine::stepSection (Section& q, double D, double ka, bool autoRec, double 
     if (q.v2 < 1.0e-9) q.v2 = 0.0;
 }
 
-// The compressor's share of the reduction the bridge applies (dB, last sample): what the reduction loses when the
-// compressor section lets go. What the limiter holds stays, while LIMIT is in.
-double Engine::compShareOf (int c) const noexcept
+//==============================================================================
+void GainPath::prepare (double hostRate, double internalRate, int numChannels) noexcept
 {
-    return std::max (0.0, lastCv[c] - (makeUpLimIn ? lastLimCv[c] : 0.0));
+    fsI = internalRate;
+    nCh = numChannels;
+    for (int c = 0; c < kMaxChannels; ++c)
+    {
+        slowHp[c].setup (kSlowHighPassHz, fsI);
+        bridge[c].prepare (fsI);
+    }
+    makeUp.setup (fsI, kRampSeconds);
+    mix.setup (fsI, kRampSeconds);
+    link.setup (fsI, kRampSeconds);
+    output.setup (hostRate, kRampSeconds);
 }
 
-// The make-up for this sample. COMPRESS IN changes the gain reduction and the make-up at once; moved on separate
-// clocks (the reduction's 5 ms discharge against a 20 ms ramp) the level would swell over both settings' levels
-// on the way out and dip under them on the way in. So while it switches, the make-up moves with the compressor's
-// share of the reduction: switched out, as much of it as that share goes down with the share (and at the section's
-// 5 ms rate should the share stop falling), and whatever is over the share ramps out over 20 ms like a GAIN change;
-// switched in, it makes up the share as fast as that builds up (up to GAIN at most), and the ramp takes it the rest
-// of the way.
-double Engine::nextMakeUp (int c, double cvNow, double limCvNow) noexcept
+void GainPath::set (const EngineSettings& s, bool ramped) noexcept
 {
-    auto& m = makeUp[c];
-    lastCv[c] = cvNow;
-    lastLimCv[c] = limCvNow;
-    if (makeUpIn)
+    st = s;
+    const int r = std::clamp (st.ratio, 0, kNumRatios - 1);
+    compT.thrDb = thresholdDb (std::clamp (st.threshold, 0, kNumThresholds - 1));
+    compThrLin = dbToGain (compT.thrDb);
+    compRatio = kRatios[r];
+    compT.ka = coeff ((st.compSlow ? kCompAttackSlowMs[r] : kCompAttackFastMs[r]) * 1.0e-3, fsI);
+    compT.setRecovery (st.compRecovery, kCompRecoveryMs, fsI);
+    limT.thrDb = limLevelDb (std::clamp (st.limLevel, 0, kNumLimLevels - 1));
+    limThrLin = dbToGain (limT.thrDb);
+    limT.ka = coeff ((st.limSlow ? kLimAttackSlowMs : kLimAttackFastMs) * 1.0e-3, fsI);
+    limT.setRecovery (st.limRecovery, kLimRecoveryMs, fsI);
+
+    auto move = [ramped] (Ramp& ramp, double v) { if (ramped) ramp.setTarget (v); else ramp.setCurrentAndTarget (v); };
+    move (makeUp, dbToGain (st.compIn ? gainDb (std::clamp (st.gain, 0, kNumGains - 1)) : 0.0));    // GAIN only while COMPRESS is in
+    move (mix, std::clamp (st.mix, 0.0, 1.0));
+    move (link, st.link && nCh == 2 ? 1.0 : 0.0);
+    move (output, dbToGain (std::clamp (st.outputDb, kOutputMinDb, kOutputMaxDb)));
+}
+
+void GainPath::resetChannel (int c) noexcept
+{
+    slowHp[c].reset();
+    comp[c] = {};
+    lim[c] = {};
+    bridge[c].reset();
+    cPrev[c] = lPrev[c] = 0.0;
+    cv[c] = heat[c] = 0.0;
+}
+
+bool GainPath::channelIsFinite (int c) const noexcept
+{
+    return std::isfinite (slowHp[c].xPrev) && std::isfinite (slowHp[c].yPrev)
+        && std::isfinite (comp[c].v1) && std::isfinite (comp[c].v2) && std::isfinite (lim[c].v1) && std::isfinite (lim[c].v2)
+        && bridge[c].hpB.isFinite() && std::isfinite (cPrev[c]) && std::isfinite (lPrev[c]);
+}
+
+void GainPath::process (const double* s, double wn, double* y) noexcept
+{
+    const double mx = mix.next(), lk = link.next(), gm = makeUp.next();
+
+    // side chains: both are fed back (they hear the previous sample of what they control). A section that is out has
+    // no reduction: it is switched out by a cross-fade to a path that starts without it.
+    for (int c = 0; c < nCh; ++c)
     {
-        double g = m.ramp.next();
-        if (m.comingIn)
+        const double hp = slowHp[c].process (cPrev[c]);     // always running: no stale state when Slow is picked
+        if (st.compIn)
         {
-            g = std::max (g, dbToGain (std::min (m.startDb + (compShareOf (c) - m.startShare), makeUpTargetDb)));
-            if (! m.ramp.isMoving())
-                m.comingIn = false;
+            const double a = std::abs (st.compSlow ? hp : cPrev[c]);
+            double D = 0.0;
+            if (a > compThrLin)
+            {
+                D = std::min (kneeGr (20.0 * std::log10 (a) - compT.thrDb, compRatio, kKneeDb), kMaxGrDb);
+                if (! std::isfinite (D))
+                    D = 0.0;
+            }
+            compT.step (comp[c], D);
         }
-        m.gain = g;
+        if (st.limIn)
+        {
+            const double a = std::abs (lPrev[c]);
+            double D = 0.0;
+            if (a > limThrLin)
+            {
+                D = std::min (kneeGr (20.0 * std::log10 (a) - limT.thrDb, kLimRatio, 0.0), kMaxGrDb);
+                if (! std::isfinite (D))
+                    D = 0.0;
+            }
+            limT.step (lim[c], D);
+        }
+        cv[c] = std::max (comp[c].v1, lim[c].v1);
+    }
+    if (nCh == 2)
+    {
+        const double linked = std::max (cv[0], cv[1]);
+        cv[0] += lk * (linked - cv[0]);
+        cv[1] += lk * (linked - cv[1]);
+    }
+
+    for (int c = 0; c < nCh; ++c)
+    {
+        cv[c] = std::clamp (cv[c], 0.0, kMaxGrDb);
+        const double G = std::exp (-cv[c] * kLn10Over20);
+        const double yb = bridge[c].process (s[c], G, cv[c], wn);
+        cPrev[c] = yb;
+        const double ym = yb * gm;
+        lPrev[c] = ym;                                       // the limiter hears the make-up output, before Mix
+        y[c] = mx * ym + (1.0 - mx) * s[c];
+        heat[c] = mx * gm * wn * bridge[c].lastHp;
+    }
+}
+
+//==============================================================================
+void Engine::prepare (double hostRate, int f, int numChannels, int maxBlockSize, int extraDelay, int outputDelay)
+{
+    fs = hostRate;
+    factor = std::max (1, f);
+    fsI = fs * factor;
+    nCh = std::clamp (numChannels, 1, kMaxChannels);
+    maxBlock = std::max (1, maxBlockSize);
+    for (auto* v : { &driveNow, &satNow, &outNow, &outNew, &outOld })
+        v->assign ((size_t) maxBlock, 1.0);
+    outRing.assign ((size_t) std::max (0, outputDelay), 1.0);
+    cellSamples = std::max (1, (int) std::lround (kCellSeconds * fs));
+
+    for (int c = 0; c < kMaxChannels; ++c)
+    {
+        dcIn[c] = Biquad::highPass (2.0, fs);
+        dcOut[c] = Biquad::highPass (2.0, fs);
+        ironIn[c].prepare (fs, kInputIron);
+        ironOut[c].prepare (fs, kOutputIron);
+        classA[c].prepare (fsI);
+        hfPole[c] = Biquad::lowPass (std::min (kHfPoleHz, kHfPoleMaxOfRate * fsI), kHfPoleQ, fsI);
+        delayLine[c].assign ((size_t) std::max (1, extraDelay), 0.0);
+        cells[c].assign ((size_t) kCells, Cell());
+        cellHp[c].setup (kSlowHighPassHz, fs);
+    }
+    delayLen = std::max (0, extraDelay);
+
+    for (auto& p : path)
+        p.prepare (fs, fsI, nCh);
+    drive.setup (fs, kDriveRampSeconds, true);
+    sat.setup (fs, kRampSeconds);
+    fadeSamples = std::max (1, (int) std::lround (kFadeSeconds * fsI));
+    const auto s = path[current].st;
+    reset (s);
+}
+
+void Engine::reset (const EngineSettings& s) noexcept
+{
+    auto& p = path[current];
+    p.set (s, false);
+    drive.setCurrentAndTarget (dbToGain (std::clamp (s.driveDb, kDriveMinDb, kDriveMaxDb)));
+    sat.setCurrentAndTarget (s.sat ? 1.0 : 0.0);
+    fading = switchPending = false;
+    std::fill (outRing.begin(), outRing.end(), p.output.getTarget());
+    outPos = delayPos = cellPos = cellCount = cellFill = 0;
+    for (int c = 0; c < kMaxChannels; ++c)
+    {
+        resetChannel (c);
+        grDb[c] = 0.0;
+    }
+    compGrDb = limGrDb = 0.0;
+    heatDb = -120.0;
+}
+
+void Engine::resetChannel (int c) noexcept
+{
+    dcIn[c].reset();
+    dcOut[c].reset();
+    ironIn[c].reset();
+    ironOut[c].reset();
+    classA[c].reset();
+    hfPole[c].reset();
+    for (auto& p : path)
+        p.resetChannel (c);
+    std::fill (delayLine[c].begin(), delayLine[c].end(), 0.0);
+    std::fill (cells[c].begin(), cells[c].end(), Cell());
+    cellHp[c].reset();
+    cellFull[c] = cellSlow[c] = 0.0;
+    eA[c] = eB[c] = eI[c] = eY[c] = 0.0;
+}
+
+bool Engine::channelIsFinite (int c) const noexcept
+{
+    bool ok = dcIn[c].isFinite() && dcOut[c].isFinite() && ironIn[c].isFinite() && ironOut[c].isFinite()
+           && classA[c].hpE.isFinite() && hfPole[c].isFinite() && path[current].channelIsFinite (c)
+           && (! fading || path[1 - current].channelIsFinite (c));
+    for (double v : delayLine[c])
+        ok = ok && std::isfinite (v);
+    return ok;
+}
+
+//==============================================================================
+// COMPRESS IN and LIMIT IN, and controls that no hand turns within one block: two stepped ones, or a stepped one with a
+// jump of MIX or OUTPUT, or both of those. (A host that automates OUTPUT or MIX moves them in small steps.)
+bool Engine::isSwitch (const EngineSettings& a, const EngineSettings& b) noexcept
+{
+    if (a.compIn != b.compIn || a.limIn != b.limIn)
+        return true;
+    const int moved = (int) (a.threshold != b.threshold) + (int) (a.ratio != b.ratio) + (int) (a.compSlow != b.compSlow)
+                    + (int) (a.compRecovery != b.compRecovery) + (int) (a.gain != b.gain) + (int) (a.limLevel != b.limLevel)
+                    + (int) (a.limSlow != b.limSlow) + (int) (a.limRecovery != b.limRecovery) + (int) (a.link != b.link)
+                    + (int) (std::abs (a.mix - b.mix) > 0.1) + (int) (std::abs (a.outputDb - b.outputDb) > 1.0);
+    return moved >= 2;
+}
+
+void Engine::set (const EngineSettings& s, bool atOnce) noexcept
+{
+    auto& p = path[current];
+    switchPending = switchPending || atOnce;
+    if (s.samePath (p.st))
+    {
+        switchPending = false;
+        p.st = s;
+    }
+    else if (switchPending || isSwitch (p.st, s))
+    {
+        if (fading)
+            return;         // one at a time: taken up by the first block after it
+        switchPending = false;
+        startFade (s);
     }
     else
     {
-        if (m.outShare > 0.0)
-        {
-            const double share = compShareOf (c);
-            if (share < m.lastShare)
-                m.outShare = std::min (m.outShare, share);                      // down with the share
-            else
-                m.outShare = std::min (share, m.outShare * (1.0 - offK1));      // the share stays: go at 5 ms anyway
-            m.lastShare = share;
-            if (m.outShare < 1.0e-9)
-                m.outShare = 0.0;
-        }
-        m.gain = dbToGain (m.outRatio * m.outShare) * m.ramp.next();   // (1 exactly once both are done)
+        p.set (s, true);
     }
-    return m.gain;
+    drive.setTarget (dbToGain (std::clamp (s.driveDb, kDriveMinDb, kDriveMaxDb)));
+    sat.setTarget (s.sat ? 1.0 : 0.0);
+}
+
+// The old settings go on as they were, with their own gain reduction and make-up, and fade out; the new ones start with
+// theirs and fade in. Both are the same sound at two levels, so the level goes from the one to the other without passing
+// either, whatever has been switched together. (Ramps and a section's release on separate clocks add up to bursts:
+// 9 dB over both settings with GAIN +20 dB against OUTPUT -20 dB.)
+void Engine::startFade (const EngineSettings& s) noexcept
+{
+    const auto& from = path[current];
+    auto& to = path[1 - current];
+    to = from;
+    to.set (s, false);
+    if (! s.sameReduction (from.st))
+    {
+        settle (to);
+        for (int c = 0; c < nCh; ++c)       // what the side chains heard last, at the new level
+        {
+            const double g = dbToGain (from.cv[c] - to.cv[c]);
+            to.cPrev[c] *= g;
+            to.lPrev[c] = to.cPrev[c] * to.makeUp.getTarget();
+            to.slowHp[c].xPrev *= g;
+            to.slowHp[c].yPrev *= g;
+        }
+    }
+    current = 1 - current;
+    fadePos = 0;
+    fading = true;
+}
+
+// The gain reduction these settings would have by now: their side chains run through the level history, in its steps of
+// 4 ms. In one such step a feedback loop follows the level by itself, so the sections work on the settled curve here, with
+// the attack of the closed loop (its time constant over the ratio, for the part of a wave that is near its peak).
+void Engine::settle (GainPath& p) const noexcept
+{
+    const auto& s = p.st;
+    for (int c = 0; c < kMaxChannels; ++c)
+    {
+        p.comp[c] = p.lim[c] = {};
+        p.cv[c] = 0.0;
+    }
+    if (! s.compIn && ! s.limIn)
+        return;
+
+    constexpr double kPeakShare = 0.35;
+    const double rate = fs / cellSamples, gmDb = gainToDb (p.makeUp.getTarget());
+    const int r = std::clamp (s.ratio, 0, kNumRatios - 1);
+    SectionTiming ct = p.compT, lt = p.limT;
+    ct.setRecovery (s.compRecovery, kCompRecoveryMs, rate);
+    lt.setRecovery (s.limRecovery, kLimRecoveryMs, rate);
+    ct.ka = coeff ((s.compSlow ? kCompAttackSlowMs[r] : kCompAttackFastMs[r]) * 1.0e-3 / (p.compRatio * kPeakShare), rate);
+    lt.ka = coeff (kLimAttackNominalMs[s.limSlow ? 1 : 0] * 0.5e-3, rate);
+
+    // fixed recoveries remember no further back than a few times their length
+    const bool longMemory = (s.compIn && ct.autoRec) || (s.limIn && lt.autoRec);
+    const double fixedMs = std::max (s.compIn && ! ct.autoRec ? kCompRecoveryMs[std::clamp (s.compRecovery, 0, 3)] : 0.0,
+                                     s.limIn && ! lt.autoRec ? kLimRecoveryMs[std::clamp (s.limRecovery, 0, 3)] : 0.0);
+    const int n = std::min (cellCount, longMemory ? kCells : (int) (6.0e-3 * fixedMs * rate) + 1);
+    auto dbOf = [] (double v) { return v > 1.0e-10 ? 20.0 * std::log10 (v) : -200.0; };
+
+    double cv[kMaxChannels] {};
+    for (int k = n; k >= 0; --k)            // k steps ago; 0 = the one under way
+    {
+        for (int c = 0; c < nCh; ++c)
+        {
+            const Cell cell = k > 0 ? cells[c][(size_t) ((cellPos - k + kCells) % kCells)]
+                                    : Cell { (float) dbOf (cellFull[c]), (float) dbOf (cellSlow[c]) };
+            if (s.compIn)
+            {
+                const double d = (double) (s.compSlow ? cell.slow : cell.full) - ct.thrDb;
+                double D = settledGr (d, p.compRatio, kKneeDb);
+                if (cv[c] > p.comp[c].v1)       // (something else holds the level lower than this section would)
+                    D = std::min (D, kneeGr (d - cv[c], p.compRatio, kKneeDb));
+                ct.step (p.comp[c], std::min (D, kMaxGrDb));
+            }
+            if (s.limIn)
+            {
+                const double d = (double) cell.full + gmDb - lt.thrDb;
+                double D = settledGr (d, kLimRatio, 0.0);
+                if (cv[c] > p.lim[c].v1)
+                    D = std::min (D, kneeGr (d - cv[c], kLimRatio, 0.0));
+                lt.step (p.lim[c], std::min (D, kMaxGrDb));
+            }
+        }
+        for (int c = 0; c < nCh; ++c)
+            cv[c] = std::max (p.comp[c].v1, p.lim[c].v1);
+        if (nCh == 2 && s.link)
+            cv[0] = cv[1] = std::max (cv[0], cv[1]);
+    }
+    for (int c = 0; c < nCh; ++c)
+        p.cv[c] = std::clamp (cv[c], 0.0, kMaxGrDb);
+}
+
+double Engine::fadeWeight (int internalSample) const noexcept
+{
+    return std::min (1.0, (double) (fadePos + internalSample) / (double) fadeSamples);
 }
 
 //==============================================================================
@@ -542,7 +628,6 @@ void Engine::processInput (double* const* ch, int n) noexcept
         eA[c] = eB[c] = eI[c] = eY[c] = 0.0;
     }
     compGrDb = limGrDb = 0.0;
-    blockN = n;
 
     const double wc = 2.0 * kPi * kIronCornerHz;
     for (int i = 0; i < n; ++i)
@@ -550,7 +635,14 @@ void Engine::processInput (double* const* ch, int n) noexcept
         const double d = drive.next(), wn = sat.next();
         driveNow[(size_t) i] = d;
         satNow[(size_t) i] = wn;
-        outNow[(size_t) i] = output.next();
+        const double out = outNew[(size_t) i] = path[current].output.next();
+        outNow[(size_t) i] = out;
+        if (fading)
+        {
+            const double a = fadeWeight (i * factor), old = outOld[(size_t) i] = path[1 - current].output.next();
+            if (a < 1.0)
+                outNow[(size_t) i] = old + a * (out - old);
+        }
         for (int c = 0; c < nCh; ++c)
         {
             double x = std::clamp (ch[c][i], -kWetLimit, kWetLimit);
@@ -562,107 +654,91 @@ void Engine::processInput (double* const* ch, int n) noexcept
                 eI[c] += s * s;
             }
             ch[c][i] = x;
+            cellFull[c] = std::max (cellFull[c], std::abs (x));
+            cellSlow[c] = std::max (cellSlow[c], std::abs (cellHp[c].process (x)));
         }
+        if (++cellFill >= cellSamples)
+            endCell();
     }
+}
+
+// (the level history: see Cell)
+void Engine::endCell() noexcept
+{
+    auto dbOf = [] (double v) { return v > 1.0e-10 ? (float) (20.0 * std::log10 (v)) : -200.0f; };
+    for (int c = 0; c < nCh; ++c)
+    {
+        cells[c][(size_t) cellPos] = { dbOf (cellFull[c]), dbOf (cellSlow[c]) };
+        cellFull[c] = cellSlow[c] = 0.0;
+    }
+    cellPos = (cellPos + 1) % kCells;
+    cellCount = std::min (cellCount + 1, kCells);
+    cellFill = 0;
 }
 
 void Engine::processInternal (double* const* ch, int nI) noexcept
 {
     const double invF = 1.0 / (double) factor;
-    double cv[kMaxChannels] {};
+    auto& p = path[current];
+    auto& old = path[1 - current];
     for (int i = 0; i < nI; ++i)
     {
-        const int h = i / factor;
-        const double d = driveNow[(size_t) h], wn = satNow[(size_t) h];
-        const double mx = mix.next(), lk = linkRamp.next();
+        const auto h = (size_t) (i / factor);
+        const double d = driveNow[h], wn = satNow[h];
+        double s[kMaxChannels] {}, y[kMaxChannels] {}, heat[kMaxChannels] {}, cv[kMaxChannels] {};
+        for (int c = 0; c < nCh; ++c)
+            s[c] = ch[c][i];
 
-        // side chains: both are fed back (they hear the previous sample of what they control)
+        p.process (s, wn, y);
+        double compGr = 0.0, limGr = 0.0;
         for (int c = 0; c < nCh; ++c)
         {
-            const double hp = slowHp[c].process (cPrev[c]);     // always running: no stale state when Slow is picked
-            if (st.compIn)
-            {
-                const double a = std::abs (st.compSlow ? hp : cPrev[c]);
-                double D = 0.0;
-                if (a > compThrLin)
-                {
-                    D = std::min (kneeGr (20.0 * std::log10 (a) - compThrDb, compRatio, kKneeDb), kMaxGrDb);
-                    if (! std::isfinite (D))
-                        D = 0.0;
-                }
-                stepSection (comp[c], D, compKa, compAuto, compK1, compK2, compKs);
-            }
-            else
-            {
-                stepSection (comp[c], 0.0, compKa, false, offK1, 0.0, 0.0);
-            }
-            if (st.limIn)
-            {
-                const double a = std::abs (lPrev[c]);
-                double D = 0.0;
-                if (a > limThrLin)
-                {
-                    D = std::min (kneeGr (20.0 * std::log10 (a) - limThrDb, kLimRatio, 0.0), kMaxGrDb);
-                    if (! std::isfinite (D))
-                        D = 0.0;
-                }
-                stepSection (lim[c], D, limKa, limAuto, limK1, limK2, limKs);
-            }
-            else
-            {
-                stepSection (lim[c], 0.0, limKa, false, offK1, 0.0, 0.0);
-            }
-            paceRelease (c, h, mx);
-            cv[c] = std::max (comp[c].v1, lim[c].v1);
-            compGrDb = std::max (compGrDb, comp[c].v1);
-            limGrDb = std::max (limGrDb, lim[c].v1);
+            heat[c] = p.heat[c];
+            cv[c] = p.cv[c];
+            compGr = std::max (compGr, p.comp[c].v1);
+            limGr = std::max (limGr, p.lim[c].v1);
         }
-        // (the limiter's own part, linked the same way: what the reduction would be without the compressor section;
-        //  the make-up follows the rest while COMPRESS IN switches)
-        double cl[kMaxChannels] = { lim[0].v1, lim[1].v1 };
-        if (nCh == 2)
+        if (fading && fadePos + i < fadeSamples)
         {
-            const double linked = std::max (cv[0], cv[1]);
-            cv[0] += lk * (linked - cv[0]);
-            cv[1] += lk * (linked - cv[1]);
-            const double linkedLim = std::max (cl[0], cl[1]);
-            cl[0] += lk * (linkedLim - cl[0]);
-            cl[1] += lk * (linkedLim - cl[1]);
+            // OUTPUT comes after this (outNow, travelling with the audio), so each setting's part is taken in here by
+            // its own OUTPUT gain over the one that will be applied: the two parts add up to 1 at any time
+            double yOld[kMaxChannels] {}, compOld = 0.0, limOld = 0.0;
+            old.process (s, wn, yOld);
+            const double a = fadeWeight (i), inNew = a * outNew[h] / outNow[h], inOld = (1.0 - a) * outOld[h] / outNow[h];
+            for (int c = 0; c < nCh; ++c)
+            {
+                y[c] = inNew * y[c] + inOld * yOld[c];
+                heat[c] = inNew * heat[c] + inOld * old.heat[c];
+                cv[c] += (1.0 - a) * (old.cv[c] - cv[c]);
+                compOld = std::max (compOld, old.comp[c].v1);
+                limOld = std::max (limOld, old.lim[c].v1);
+            }
+            compGr += (1.0 - a) * (compOld - compGr);
+            limGr += (1.0 - a) * (limOld - limGr);
         }
+        compGrDb = std::max (compGrDb, compGr);
+        limGrDb = std::max (limGrDb, limGr);
 
         for (int c = 0; c < nCh; ++c)
         {
-            const double cvp = std::clamp (cv[c], 0.0, kMaxGrDb);
-            grDb[c] = std::max (grDb[c], cvp);
-            const double G = std::exp (-cvp * kLn10Over20);
-            const double s = ch[c][i];
-            const double yb = bridge[c].process (s, G, cvp, wn);
-            cPrev[c] = yb;
-            const double gm = nextMakeUp (c, cvp, std::clamp (cl[c], 0.0, kMaxGrDb));
-            const double ym = yb * gm;
-            lPrev[c] = ym;                                       // the limiter hears the make-up output, before Mix
-            const double yx = mx * ym + (1.0 - mx) * s;
-            double y = yx;
+            grDb[c] = std::max (grDb[c], cv[c]);
+            double yc = y[c];
             if (useClassA)
             {
-                y = classA[c].process (yx, d, wn);
+                yc = classA[c].process (yc, d, wn);
                 eA[c] += classA[c].lastResidual * classA[c].lastResidual * invF;
             }
-            const double eb = mx * gm * wn * bridge[c].lastHp;
-            eB[c] += eb * eb * invF;
-            y = hfPole[c].process (y);
+            eB[c] += heat[c] * heat[c] * invF;
+            yc = hfPole[c].process (yc);
             if (delayLen > 0)
-            {
-                double& slot = delayLine[c][(size_t) delayPos];
-                const double out = slot;
-                slot = y;
-                y = out;
-            }
-            ch[c][i] = y;
+                std::swap (yc, delayLine[c][(size_t) delayPos]);
+            ch[c][i] = yc;
         }
         if (delayLen > 0 && ++delayPos == delayLen)
             delayPos = 0;
     }
+    if (fading && (fadePos += nI) >= fadeSamples)
+        fading = false;
 }
 
 void Engine::processOutput (double* const* ch, int n) noexcept
@@ -671,7 +747,13 @@ void Engine::processOutput (double* const* ch, int n) noexcept
     for (int i = 0; i < n; ++i)
     {
         const double d = driveNow[(size_t) i], wn = satNow[(size_t) i];
-        const double og = outNow[(size_t) i];
+        double og = outNow[(size_t) i];
+        if (! outRing.empty())
+        {
+            std::swap (og, outRing[(size_t) outPos]);
+            if (++outPos == (int) outRing.size())
+                outPos = 0;
+        }
         for (int c = 0; c < nCh; ++c)
         {
             double x = dcOut[c].process (ch[c][i]);

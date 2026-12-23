@@ -641,6 +641,99 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         check1 ("K15 ... equally long outputs", outputs[0].size() == outputs[1].size());
         check ("K15 ... that block has the settings from before the switch, whole (max difference)", diff, 0.0f, 0.0f);
     }
+    // K16 the sound after an A / B switch, an Undo and a loaded state is at once (after the 20 ms cross-fade) the one the
+    // plug-in would make had it had these settings all along, with the gain reduction they have by then; on the way there
+    // the level stays between the two. A 220 Hz tone with harmonics whose level goes up and down like speech.
+    {
+        using Values = std::vector<std::pair<String, float>>;
+        struct Case { const char* name; int how; Values a, b; };      // how: 0 A / B, 1 Undo, 2 a state loaded
+        const Case cases[] {
+            { "A / B: THRESHOLD -42 to -12, RECOVERY A1", 0, { { pid::compThresh, 0.0f }, { pid::compRatio, 4.0f }, { pid::compRecovery, 4.0f } },
+                                                             { { pid::compThresh, 15.0f }, { pid::compRatio, 4.0f }, { pid::compRecovery, 4.0f } } },
+            { "A / B: back", 0, { { pid::compThresh, 15.0f }, { pid::compRatio, 4.0f }, { pid::compRecovery, 4.0f } },
+                                { { pid::compThresh, 0.0f }, { pid::compRatio, 4.0f }, { pid::compRecovery, 4.0f } } },
+            { "A / B: compressor with GAIN +8 to limiter, OUTPUT -3", 0, { { pid::compThresh, 5.0f }, { pid::compRatio, 3.0f }, { pid::compGain, 4.0f } },
+                                { { pid::compIn, 0.0f }, { pid::limIn, 1.0f }, { pid::limLevel, 0.0f }, { pid::output, -3.0f } } },
+            { "Undo of THRESHOLD -12 to -42", 1, { { pid::compThresh, 0.0f }, { pid::compRatio, 3.0f }, { pid::compRecovery, 5.0f } },
+                                { { pid::compThresh, 15.0f }, { pid::compRatio, 3.0f }, { pid::compRecovery, 5.0f } } },
+            { "state loaded: RATIO 6:1 to 1.5:1, GAIN +10 to 0", 2, { { pid::compThresh, 3.0f }, { pid::compRatio, 4.0f }, { pid::compGain, 5.0f } },
+                                { { pid::compThresh, 3.0f }, { pid::compRatio, 0.0f } } } };
+        const int before = 280, after = 95, step = 240;      // blocks (3 s, 1 s); samples (5 ms)
+        for (const auto& k : cases)
+        {
+            auto put = [&] (KohakuAudioProcessor& p, const Values& v) { for (const auto& [id, x] : v) setRaw (p, id, x); };
+            std::vector<double> levels[3];                   // switched, A all along, B all along (dB, steps of 5 ms)
+            for (int way = 0; way < 3; ++way)
+            {
+                auto p = makeProc (block, nullptr);
+                MemoryBlock stateB;
+                put (*p, k.b);
+                p->getStateInformation (stateB);
+                if (way == 0 && k.how == 0)
+                {
+                    p->setActiveSlot (1);
+                    for (auto* prm : p->getParameters())
+                        prm->setValueNotifyingHost (prm->getDefaultValue());
+                    put (*p, k.a);
+                }
+                else if (way == 1 || (way == 0 && k.how == 2))
+                {
+                    p = makeProc (block, nullptr);
+                    put (*p, k.a);
+                }
+                else if (way == 0)      // Undo: THRESHOLD is turned from b's to a's before the audio starts
+                {
+                    auto* prm = p->apvts.getParameter (pid::compThresh);
+                    prm->beginChangeGesture();
+                    prm->setValueNotifyingHost (prm->convertTo0to1 (k.a[0].second));
+                    prm->endChangeGesture();
+                }
+                std::vector<float> y;
+                AudioBuffer<float> buf (2, block);
+                MidiBuffer m;
+                for (int b = 0, pos = 0; b < before + after; ++b)
+                {
+                    if (b == before && way == 0)
+                    {
+                        if (k.how == 0) p->setActiveSlot (0);
+                        else if (k.how == 1) p->undo();
+                        else p->setStateInformation (stateB.getData(), (int) stateB.getSize());
+                    }
+                    for (int i = 0; i < block; ++i, ++pos)
+                    {
+                        const double t = pos / sr, w = MathConstants<double>::twoPi * 220.0 * t;
+                        const double e = 0.12 + 0.88 * std::pow (std::sin (MathConstants<double>::pi * 1.7 * t + 0.4), 2.0);
+                        const float x = (float) (0.45 * e * (std::sin (w) + 0.5 * std::sin (2.0 * w) + 0.25 * std::sin (3.0 * w)));
+                        buf.setSample (0, i, x);
+                        buf.setSample (1, i, 0.7f * x);
+                    }
+                    fakeMs += 11;
+                    p->processBlock (buf, m);
+                    y.insert (y.end(), buf.getReadPointer (0), buf.getReadPointer (0) + block);
+                }
+                for (size_t i = 0; i + (size_t) step <= y.size(); i += (size_t) step)
+                {
+                    double sum = 0.0;
+                    for (size_t j = i; j < i + (size_t) step; ++j)
+                        sum += (double) y[j] * y[j];
+                    levels[way].push_back (10.0 * std::log10 (sum / step + 1.0e-12));
+                }
+            }
+            const size_t at = (size_t) (before * block / step);
+            double apart = 0.0, off = 0.0, past = 0.0;
+            for (size_t i = at; i < levels[0].size(); ++i)
+            {
+                apart = jmax (apart, std::abs (levels[1][i] - levels[2][i]));
+                if (i >= at + 6)
+                    off = jmax (off, std::abs (levels[0][i] - levels[2][i]));
+                else
+                    past = jmax (past, levels[0][i] - jmax (levels[1][i], levels[2][i]), jmin (levels[1][i], levels[2][i]) - levels[0][i]);
+            }
+            check1 (String ("K16 ") + k.name + ": the two settings are up to " + String (apart, 1) + " dB apart", apart > 3.0);
+            check (String ("K16 ... from 30 ms on the level is the new settings' own (largest difference, dB)"), (float) off, 0.0f, 1.0f);
+            check (String ("K16 ... and before that between the two (furthest past either, dB)"), (float) past, 0.0f, 0.5f);
+        }
+    }
 
     //==========================================================================================================
     auto proc = makeProc (block, nullptr);
