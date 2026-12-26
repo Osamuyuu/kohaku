@@ -1,6 +1,6 @@
 #include "KohakuLookAndFeel.h"
 
-#include "Faceplate.h"
+#include "Widgets.h"
 
 namespace kohaku
 {
@@ -72,17 +72,24 @@ void KohakuLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b
 {
     const auto& p = pal();
     auto r = b.getLocalBounds().toFloat().reduced (0.5f);
-    auto c = b.getToggleState() ? p.buttonOn : p.wellBg;
+    auto c = b.getToggleState() ? p.buttonOn : b.getProperties()["lit"] ? p.wellBg.interpolatedWith (p.lampOn, p.light ? 0.30f : 0.22f) : p.wellBg;
     if (b.isEnabled())
     {
         if (down)       c = c.interpolatedWith (p.accent, 0.30f);
         else if (over)  c = c.interpolatedWith (p.accent, 0.15f);
     }
-    const float corner = 5.0f;
+    // the two halves of a switch meet in a straight edge, the chosen one has a clear outline
+    const bool left = b.isConnectedOnLeft(), right = b.isConnectedOnRight(), on = b.getToggleState();
+    if (on)
+        r = r.reduced (0.25f);
+    else if (left)
+        r.setLeft (r.getX() - 1.0f);        // (one line between them)
+    juce::Path shape;
+    shape.addRoundedRectangle (r.getX(), r.getY(), r.getWidth(), r.getHeight(), 5.0f, 5.0f, ! left, ! right, ! left, ! right);
     g.setColour (c.withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.55f));
-    g.fillRoundedRectangle (r, corner);
-    g.setColour (p.wellLine);
-    g.drawRoundedRectangle (r, corner, 1.0f);
+    g.fillPath (shape);
+    g.setColour (on ? p.buttonOnLine : p.wellLine);
+    g.strokePath (shape, juce::PathStrokeType (on ? 1.5f : 1.0f));
 }
 
 // JUCE squeezes button text sideways (down to 70 %) when it thinks it might not fit; draw it at its true width
@@ -90,12 +97,12 @@ void KohakuLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& b, 
 {
     const auto& p = pal();
     g.setFont (getTextButtonFont (b, b.getHeight()));
-    g.setColour ((b.getToggleState() ? p.buttonOnText : p.wellText).withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.45f));
+    g.setColour ((b.getToggleState() ? p.buttonOnText : p.wellText).withMultipliedAlpha (b.isEnabled() ? 1.0f : kGreyed));
     g.drawText (b.getButtonText(), b.getLocalBounds(), juce::Justification::centred, false);
 }
 
-juce::Font KohakuLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return uiFont (16.0f, true); }
+juce::Font KohakuLookAndFeel::getTextButtonFont (juce::TextButton&, int) { return uiFont (kButtonFont, true); }
 juce::Font KohakuLookAndFeel::getLabelFont (juce::Label& l) { return uiFont (l.getFont().getHeight(), l.getFont().isBold()); }
-juce::Font KohakuLookAndFeel::getPopupMenuFont() { return uiFont (16.0f); }
+juce::Font KohakuLookAndFeel::getPopupMenuFont() { return uiFont (kMenuFont); }     // (JUCE draws the items a little smaller)
 
 } // namespace kohaku

@@ -47,7 +47,7 @@ namespace
         p.capEdge = c (0xff5c300c);
         p.pointer = c (0xfffff4e0);
         p.pointerEdge = c (0xff4a2a10);
-        p.lampOff = c (0xff7a4a55);
+        p.lampOff = c (0xff56303a);
         p.lampOn = c (0xffffa63d);
         p.lampHeatOn = c (0xffff8a2a);
         p.lampRedOn = c (0xffff4f5e);
@@ -55,8 +55,8 @@ namespace
         p.meterFaceLo = c (0xfff4dfb8);
         p.meterInk = c (0xff3b2a20);
         p.needle = c (0xff2a1a12);
-        p.needle2 = c (0xffc0304e);
-        p.meterRed = c (0xffc0304e);
+        p.needle2 = c (0xffb22644);
+        p.meterRed = c (0xffb22644);
         p.bezel = c (0xff3a2a30);
         p.wellBg = c (0xfffffdfb);
         p.wellText = c (0xff5a2e3f);
@@ -66,8 +66,9 @@ namespace
         p.screwSlot = c (0xff5e5650);
         p.bar = c (0xfffbe4ec);
         p.barText = c (0xff5a3947);
-        p.buttonOn = c (0xfff8c6d6);
-        p.buttonOnText = c (0xff6a2843);
+        p.buttonOn = c (0xfff5adc4);
+        p.buttonOnText = c (0xff531d35);
+        p.buttonOnLine = c (0xffb23a60);
         p.popupBg = c (0xfffff7fa);
         p.popupText = c (0xff5a3947);
         p.popupHeader = c (0xff7f5767);
@@ -109,8 +110,8 @@ namespace
         p.meterFaceLo = c (0xffe3bd72);
         p.meterInk = c (0xff2a2016);
         p.needle = c (0xff1a120c);
-        p.needle2 = c (0xffa8231b);
-        p.meterRed = c (0xffb3261e);
+        p.needle2 = c (0xff961b14);
+        p.meterRed = c (0xff961b14);
         p.bezel = c (0xff050608);
         p.wellBg = c (0xff0e1014);
         p.wellText = c (0xfff2a93b);
@@ -122,6 +123,7 @@ namespace
         p.barText = c (0xffc9ced8);
         p.buttonOn = c (0xff2f6f4a);
         p.buttonOnText = juce::Colours::white;
+        p.buttonOnLine = c (0xff63b488);
         p.popupBg = c (0xff151924);
         p.popupText = c (0xffc9ced8);
         p.popupHeader = c (0xff8b93a3);

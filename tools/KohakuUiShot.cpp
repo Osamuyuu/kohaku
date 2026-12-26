@@ -870,7 +870,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         {
             Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
             Graphics g (img);
-            drawFaceplate (g, pal());
+            drawFaceplate (g, pal(), ViewId::Full);
         }
         const auto& texts = engraveLog();
         auto solids = solidsLog();
@@ -890,7 +890,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         }
         check1 (label + " every text has its room (" + String ((int) texts.size()) + " texts, tightest '" + worstText + "' "
                     + String (worstFit, 1) + " px to spare)", worstFit >= 0.0f);
-        check1 (label + " smallest text " + String (minFont, 1) + " px >= 15", minFont >= kMinFontHeight - 1.0e-3f);
+        check1 (label + " smallest text " + String (minFont, 1) + " px >= " + String (kMinFontHeight, 1), minFont >= kMinFontHeight - 1.0e-3f);
         int overlaps = 0;
         for (size_t i = 0; i < texts.size(); ++i)
             for (size_t j = i + 1; j < texts.size(); ++j)
@@ -924,7 +924,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                     say ("    text '" + t.text + "' touches " + s.name + " at " + s.r.toString());
                 }
             }
-        check1 (label + " no text touches a cap, lever, lamp, screw, well, button, another meter or a pivot cover", hits == 0);
+        check1 (label + " no text touches a cap, lever, lamp, screw, well, button or another meter", hits == 0);
         int outside = 0;
         for (const auto& t : texts)
             if (t.ink.getX() < geo::kEar || t.ink.getRight() > (float) geo::kWidth - geo::kEar || t.ink.getBottom() > geo::kHintTop)
@@ -938,7 +938,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         String worstWellText;
         for (auto t : { "-42 dBFS", "-17.5 dBFS", "1500 ms", "Auto 1", "Auto 2", "+20 dB", "+18.0 dB", "-12.0 dB", "100 %", "99.9 %", "1.5:1" })
         {
-            const float spare = geo::kWellW - 8.0f - textWidth (uiFont (17.0f, true), t);
+            const float spare = (float) view->wellFor (kThreshKnob).getWidth() - 8.0f - textWidth (uiFont (lettering (ViewId::Full).value, true), t);
             if (spare < worstWell)
             {
                 worstWell = spare;
@@ -951,7 +951,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             {
                 if (b != &view->copyButton && t == "Copy to A")
                     continue;
-                const float need = textWidth (uiFont (16.0f, true), t);
+                const float need = textWidth (uiFont (kButtonFont, true), t);
                 check1 (label + " '" + t + "' fits its button (" + String (need, 1) + " of " + String (b->getWidth()) + " px)", need <= (float) b->getWidth() - 8.0f);
             }
     };
@@ -973,7 +973,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // drawn again at the normal width for the tests below
         Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
         Graphics g (img);
-        drawFaceplate (g, pal());
+        drawFaceplate (g, pal(), ViewId::Full);
     }
 
     // ================================================================ hints (U2: they fit; U13: they start with the name)
@@ -1020,7 +1020,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             String longestText;
             for (const auto& t : hints)
             {
-                const float w = textWidth (uiFont (16.0f), t);
+                const float w = textWidth (uiFont (kHintFont), t);
                 if (w > longest) { longest = w; longestText = t; }
             }
             check1 (String ("U2 hints (") + (mac ? "Mac" : "Windows") + " keys, " + String (hints.size()) + "): longest " + String (longest, 0) + " of "
@@ -1385,7 +1385,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             vm.useManualClockForTesting();
             vm.tick (1000.0);
             auto& link = *vm.levers[kLinkLever];
-            check1 ("U5 mono: LINK greyed (alpha " + String (link.getAlpha(), 2) + "), lamp off", link.isInactive() && link.getAlpha() < 0.5f && ! link.isLampLit());
+            check1 ("U5 mono: LINK greyed (alpha " + String (link.getAlpha(), 2) + "), lamp off", link.isInactive() && link.getAlpha() < 0.7f && ! link.isLampLit());
             checkText ("U5 mono: LINK hint", vm.hintFor (&link), ko (u8"LINK — 모노 트랙에서는 쓰이지 않습니다"));
             auto* lp = pm->apvts.getParameter (pid::link);
             check ("U5 mono: the Link parameter keeps its value", lp->getValue(), 1.0f, 0.0f);
@@ -1393,7 +1393,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         }
         setP (pid::compIn, 0.0f);
         tickView (16.7);
-        check ("U5 COMPRESS off: GAIN knob dimmed", view->stepped[kGainKnob]->getAlpha(), 0.45f, 0.001f);
+        check ("U5 COMPRESS off: GAIN knob dimmed", view->stepped[kGainKnob]->getAlpha(), kGreyed, 0.002f);
         setP (pid::compIn, 1.0f);
         tickView (16.7);
         check ("U5 COMPRESS on: GAIN knob clear", view->stepped[kGainKnob]->getAlpha(), 1.0f, 0.0f);
@@ -2003,7 +2003,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             const auto& item = it.getItem();
             text << (item.isSectionHeader ? "#" : "") << (item.isSeparator ? String() : item.text) << "|";
         }
-        checkText ("U9 settings menu", text, "#Theme|Sakura|Dark||#UI Scale|75 %|100 %|125 %|150 %|200 %||Kohaku " JucePlugin_VersionString "|");
+        checkText ("U9 settings menu", text, "#Theme|Sakura|Dark||#UI Scale|75 %|100 %|125 %|150 %|200 %||#Kohaku " JucePlugin_VersionString "|");
         (void) snapshot (*ed);
         const int draws0 = getFaceplateDrawCount();
         (void) snapshot (*ed);

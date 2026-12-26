@@ -20,8 +20,8 @@ namespace geo
     constexpr float kSatNameY = 108.0f, kSatLeverY = 158.0f, kSatLampY = 204.0f;
     constexpr float kMeterY = 88.0f, kMeterW = 250.0f, kMeterH = 150.0f, kGrMeterX = 300.0f, kVuMeterX = 566.0f;
     constexpr float kPivotDy = 162.0f;                    // the needles' pivot is below the window's top (outside it)
-    constexpr float kArcR = 118.0f, kNeedleLen = 123.0f, kNumberR = 137.0f, kPivotCover = 27.0f, kNeedleMaxDeg = 50.0f;
-    constexpr float kFaceInset = 5.0f, kCornerTextDy = 28.0f;
+    constexpr float kArcR = 118.0f, kNeedleLen = 123.0f, kNumberR = 137.0f, kNeedleMaxDeg = 50.0f;
+    constexpr float kFaceInset = 5.0f, kBandDy = 124.0f;  // the dark band with the meter's name covers the needles' roots
     constexpr float kLampY = 100.0f, kHeatLampX = 284.0f, kOverLampX = 1124.0f, kLampR = 6.0f;
 
     // lower tier: COMPRESS (four knobs), LIMIT (two), the LINK / IN column
@@ -33,8 +33,8 @@ namespace geo
     constexpr float kCompLampX = 670.0f, kLimLampX = 998.0f, kSectionLampY = 293.0f, kSectionLampR = 7.0f;
 
     // knob units
-    constexpr float kCapR = 34.0f, kDriveR = 38.0f, kDotR = 44.0f, kLabelClear = 52.0f, kLabelH = 18.0f;
-    constexpr float kWellW = 100.0f, kWellH = 26.0f, kWellDy = 61.0f, kCaptionDy = 91.0f, kCaptionH = 18.0f;
+    constexpr float kCapR = 34.0f, kDriveR = 38.0f, kDotR = 44.0f, kLabelClear = 52.0f, kLabelH = 18.0f, kScaleFont = 17.3f;
+    constexpr float kWellW = 100.0f, kWellH = 26.0f, kWellDy = 61.0f, kNameDy = 100.0f;    // (the name's middle)
     constexpr float kRotaryHalf = 135.0f;
     constexpr float kRotaryStart = 3.9269908169872414f, kRotaryEnd = 8.6393797973719312f;   // 1.25 pi .. 2.75 pi (7 to 5 o'clock)
 
@@ -42,8 +42,26 @@ namespace geo
     constexpr float kLeverLampDx = 32.0f, kLeverHalfW = 12.0f, kLeverHalfH = 26.0f;
 
     // buttons and the hint bar
-    constexpr float kButtonsRight = 1126.0f, kButtonsY = 22.0f, kButtonH = 32.0f, kVersionW = 180.0f;
+    constexpr float kButtonsRight = 1126.0f, kButtonsY = 22.0f, kButtonH = 32.0f, kVersionW = 130.0f;
+
+    // the Simple view: six knobs, the meters, OVER and the master IN, moved here and enlarged. The meters end where the
+    // groove between GAIN and MIX runs, OVER and IN stand above MIX and OUTPUT
+    constexpr float kSimpleKnobScale = 1.15f, kSimpleMeterScale = 1.52f, kSimpleMasterScale = 1.9f;
+    constexpr float kSimpleKnobY = 402.0f, kSimpleGrooveY = 316.0f, kSimpleGroove1 = 248.0f, kSimpleGroove2 = 834.0f, kSimpleGrooveTop = 328.0f;
+    constexpr float kSimpleDriveX = 142.0f, kSimpleThreshX = 349.0f, kSimpleRatioX = 541.0f, kSimpleGainX = 733.0f, kSimpleMixX = 913.0f, kSimpleOutputX = 1067.0f;
+    constexpr float kSimpleWordsDy = 140.0f, kSimpleWordsH = 24.0f;     // the plain words under a knob (their middle)
+    constexpr float kSimpleMeterY = 78.0f, kSimpleGrX = 60.0f, kSimpleVuX = 454.0f;
+    constexpr float kSimpleMasterX = 990.0f, kSimpleOverY = 100.0f, kSimpleMasterGrooveY = 153.0f, kSimpleLeverY = 222.0f;
 }
+
+/** Letter heights in logical pixels as they are seen (a font's height is its ascent and descent together: a third
+    more than the size a text program would name). Simple draws its parts enlarged; sizeIn() takes that out again. */
+struct Lettering
+{
+    float name, value, words, meterNumber, small;
+};
+const Lettering& lettering (ViewId) noexcept;
+constexpr float kButtonFont = 18.7f, kHintFont = 20.0f, kMenuFont = 21.0f;     // the same in both views
 
 constexpr float kPiF = 3.14159265358979f;
 inline float rad (float deg) noexcept { return deg * kPiF / 180.0f; }
@@ -101,6 +119,26 @@ float continuousAngle (int knob, float value) noexcept;
 juce::Rectangle<float> wellBox (juce::Point<float> c);
 
 //==============================================================================
+// The two views. A part keeps its geometry from the full panel; Simple moves and enlarges it as a whole.
+/** Is the part in this view? (DRIVE, MIX and OUTPUT are in both.) */
+bool isSteppedShown (int knob, ViewId) noexcept;
+bool isLeverShown (int lever, ViewId) noexcept;
+/** From a part's place on the full panel to its place in the view. */
+juce::AffineTransform placeStepped (int knob, ViewId);
+juce::AffineTransform placeContinuous (int knob, ViewId);
+juce::AffineTransform placeMeter (bool gr, ViewId);
+juce::AffineTransform placeMasterLever (ViewId);
+juce::AffineTransform placeOverLamp (ViewId);
+/** The value well of a knob in the view: on whole pixels, so that its edges are sharp. */
+juce::Rectangle<int> steppedWellBox (int knob, ViewId);
+juce::Rectangle<int> continuousWellBox (int knob, ViewId);
+
+/** The plain words of the Simple view: under the six knobs, the master IN and OVER; and one line across THRESHOLD,
+    RATIO and GAIN instead of theirs while COMPRESS is off. */
+enum SimpleWords { kDriveWords, kThreshWords, kRatioWords, kGainWords, kMixWords, kOutputWords, kInWords, kOverWords, kCompOffWords, kNumWords };
+juce::Rectangle<int> wordsBox (int words);
+
+//==============================================================================
 // Levers
 enum LeverId { kCompInLever, kCompAttackLever, kLimInLever, kLimAttackLever, kLinkLever, kBypassLever, kSatLever, kNumLevers };
 struct LeverSpec
@@ -140,7 +178,7 @@ struct EngraveRecord
 };
 std::vector<EngraveRecord>& engraveLog();
 
-/** The solid parts of the panel (caps, levers, lamps, screws, wells, buttons, meter windows, pivot covers). */
+/** The solid parts of the panel (caps, levers, lamps, screws, wells, buttons, meter windows). */
 struct SolidRecord
 {
     juce::Rectangle<float> r;
@@ -149,7 +187,7 @@ struct SolidRecord
 };
 std::vector<SolidRecord>& solidsLog();
 
-/** Counts how often the fixed panel was drawn (the UI test: only when the theme or the scale changes). */
+/** Counts how often the fixed panel was drawn (the UI test: only when the theme, the scale or the view changes). */
 int getFaceplateDrawCount() noexcept;
 
 /** Engraved lettering: the text and, a fraction of a pixel away, its lit (or shaded) edge. Not squeezed. */
@@ -172,6 +210,6 @@ void drawLever (juce::Graphics&, const Palette&, juce::Point<float> centre, bool
 void drawScrew (juce::Graphics&, const Palette&, juce::Point<float> centre, float radius, float slotDeg);
 
 /** Everything on the panel that does not move: plate, ears, grooves, screws, lettering, scales, the meters' faces. */
-void drawFaceplate (juce::Graphics&, const Palette&);
+void drawFaceplate (juce::Graphics&, const Palette&, ViewId);
 
 } // namespace kohaku

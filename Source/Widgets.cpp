@@ -162,15 +162,15 @@ void SteppedKnob::paint (juce::Graphics& g)
         if (i == index)
         {
             g.setColour (p.lampOn.withAlpha (0.35f));
-            g.fillEllipse (d.x - 5.5f, d.y - 5.5f, 11.0f, 11.0f);
+            g.fillEllipse (d.x - 6.5f, d.y - 6.5f, 13.0f, 13.0f);
             g.setColour (p.lampOn);
-            g.fillEllipse (d.x - 3.0f, d.y - 3.0f, 6.0f, 6.0f);
-            g.setColour (p.capEdge);
-            g.drawEllipse (d.x - 3.0f, d.y - 3.0f, 6.0f, 6.0f, 1.0f);
+            g.fillEllipse (d.x - 4.0f, d.y - 4.0f, 8.0f, 8.0f);
+            g.setColour (p.light ? p.capEdge : p.pointer);      // the ring that sets it off from the panel
+            g.drawEllipse (d.x - 4.0f, d.y - 4.0f, 8.0f, 8.0f, 1.6f);
         }
         else
         {
-            g.setColour (p.inkDim.withAlpha (0.55f));
+            g.setColour (p.inkDim.withAlpha (0.8f));
             g.fillEllipse (d.x - 2.0f, d.y - 2.0f, 4.0f, 4.0f);
         }
     }
@@ -181,6 +181,7 @@ void SteppedKnob::paint (juce::Graphics& g)
 void SteppedKnob::mouseDown (const juce::MouseEvent&)
 {
     downIndex = index;
+    held = true;
     moved = false;
     wheelSum = 0.0f;
     wheelUnits = 0;
@@ -207,6 +208,7 @@ void SteppedKnob::mouseDrag (const juce::MouseEvent& e)
 
 void SteppedKnob::mouseUp (const juce::MouseEvent& e)
 {
+    held = false;
     if (gestureOpen)
     {
         attachment.endGesture();
@@ -331,6 +333,7 @@ juce::Rectangle<int> ContinuousKnob::boundsFor (int knob)
 
 void ContinuousKnob::mouseDown (const juce::MouseEvent& e)
 {
+    held = true;
     downPos = lastPos = fedPos = e.position;
     downProportion = valueToProportionOfLength (getValue());
     juce::Slider::mouseDown (e);
@@ -354,6 +357,7 @@ void ContinuousKnob::mouseDrag (const juce::MouseEvent& e)
 
 void ContinuousKnob::mouseUp (const juce::MouseEvent& e)
 {
+    held = false;
     juce::Slider::mouseUp (e);
     if (onEdited) onEdited();
 }
@@ -381,7 +385,7 @@ ValueWell::ValueWell (juce::AudioProcessorValueTreeState& state, const juce::Str
       attachment (*param, [this] (float) { refresh(); }, nullptr)
 {
     setJustificationType (juce::Justification::centred);
-    setFont (uiFont (17.0f, true));
+    setFont (uiFont (lettering (ViewId::Full).value, true));
     setMinimumHorizontalScale (1.0f);       // not squeezed sideways
     setBorderSize ({ 0, 4, 0, 4 });
     setEditable (false, true, false);
@@ -411,6 +415,13 @@ void ValueWell::refresh()
     setText (param->getCurrentValueAsText(), juce::dontSendNotification);
 }
 
+void ValueWell::setTextHeight (float h)
+{
+    setFont (uiFont (h, true));
+    if (auto* editor = getCurrentTextEditor())
+        editor->applyFontToAllText (getFont());
+}
+
 void ValueWell::applyThemeColours()
 {
     const auto& p = pal();
@@ -431,7 +442,7 @@ void ValueWell::paint (juce::Graphics& g)
     g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
     if (! isBeingEdited())
     {
-        g.setFont (uiFont (17.0f, true));
+        g.setFont (uiFont (getFont().getHeight(), true));
         g.setColour (p.wellText);
         g.drawText (getText(), r.reduced (4.0f, 0.0f), juce::Justification::centred, false);
     }
@@ -486,7 +497,7 @@ void Lever::setInactive (bool b)
     if (b == inactive)
         return;
     inactive = b;
-    setAlpha (b ? 0.45f : 1.0f);
+    setAlpha (b ? kGreyed : 1.0f);
     redraw (*this);
 }
 
@@ -521,10 +532,15 @@ void Lever::paint (juce::Graphics& g)
     drawLever (g, p, c, up);
     if (s.twoWay)
     {
-        const auto f = uiFont (15.0f, true);
+        const auto f = uiFont (lettering (ViewId::Full).small, true);
         const auto off = -getPosition().toFloat();
-        engraveText (g, p, "FAST", attackLabelBox (lever, true).translated (off.x, off.y), f, juce::Justification::centredLeft, up ? p.ink : p.inkDim);
-        engraveText (g, p, "SLOW", attackLabelBox (lever, false).translated (off.x, off.y), f, juce::Justification::centredLeft, up ? p.inkDim : p.ink);
+        for (bool fast : { true, false })
+        {
+            const auto b = attackLabelBox (lever, fast).translated (off.x, off.y);
+            engraveText (g, p, fast ? "FAST" : "SLOW", b, f, juce::Justification::centredLeft, fast == up ? p.ink : p.inkDim);
+            if (fast == up)      // the side it is on is underlined
+                g.fillRect (b.getX() + 0.5f, b.getBottom() - 2.0f, b.getWidth() - 4.0f, 2.0f);
+        }
     }
     else
     {
@@ -659,8 +675,7 @@ void NeedleMeter::paint (juce::Graphics& g)
     g.reduceClipRegion (face.toNearestInt());
     if (twoNeedles)
     {
-        const auto f = uiFont (15.0f, true);
-        g.setFont (f);
+        g.setFont (uiFont (legendHeight, true));
         g.setColour (p.needle);
         g.drawText ("L", legendBox (false).translated (off.x, off.y), juce::Justification::centredLeft, false);
         g.setColour (p.needle2);
@@ -670,16 +685,33 @@ void NeedleMeter::paint (juce::Graphics& g)
     for (int k = (twoNeedles ? 1 : 0); k >= 0; --k)
     {
         const float a = rad (shownDeg[k]);
-        const auto tip = polar (pivot, geo::kNeedleLen, a), root = polar (pivot, geo::kPivotCover - 2.0f, a);
+        const auto tip = polar (pivot, geo::kNeedleLen, a);      // (its root is under the band below the face)
         g.setColour (juce::Colours::black.withAlpha (0.18f));
-        g.drawLine (root.x + 2.0f, root.y + 2.5f, tip.x + 2.0f, tip.y + 2.5f, 2.0f);
+        g.drawLine (pivot.x + 2.0f, pivot.y + 2.5f, tip.x + 2.0f, tip.y + 2.5f, 2.4f);
         g.setColour (cols[k]);
-        g.drawLine (root.x, root.y, tip.x, tip.y, 2.0f);
+        g.drawLine (pivot.x, pivot.y, tip.x, tip.y, 2.4f);
     }
-    // the pivot's cover goes over the needles' roots
-    g.setColour (p.bezel);
-    g.fillEllipse (pivot.x - geo::kPivotCover, pivot.y - geo::kPivotCover, 2.0f * geo::kPivotCover, 2.0f * geo::kPivotCover);
     g.restoreState();
+}
+
+void NeedleMeter::setLegendHeight (float h)
+{
+    legendHeight = h;
+    repaint();
+}
+
+//==============================================================================
+void Words::paint (juce::Graphics& g)
+{
+    engraveText (g, pal(), text, getLocalBounds().toFloat(), uiFont (lettering (ViewId::Simple).words), juce::Justification::centred, pal().inkDim);
+}
+
+void Words::setText (const juce::String& t)
+{
+    if (t == text)
+        return;
+    text = t;
+    redraw (*this);
 }
 
 //==============================================================================

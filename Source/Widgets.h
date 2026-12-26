@@ -38,6 +38,7 @@ public:
     int getIndex() const noexcept { return index; }
     int getNumPositions() const noexcept { return n; }
     int getKnob() const noexcept { return knob; }
+    bool isHeld() const noexcept { return held; }         // the mouse button went down on it and is still down
     float getShownAngleDeg() const noexcept { return shownDeg; }
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
     /** In this component's coordinates. */
@@ -62,7 +63,7 @@ private:
     juce::RangedAudioParameter* param = nullptr;
     int knob = 0, n = 2, index = 0, downIndex = 0;
     float shownDeg = 0.0f, speedDegPerS = 0.0f;
-    bool animate = true, moved = false, gestureOpen = false;
+    bool animate = true, moved = false, gestureOpen = false, held = false;
     float wheelSum = 0.0f;                // trackpad (macOS)
     int wheelUnits = 0;                   // Windows: messages smaller than a notch, in WHEEL_DELTA units (120 = a notch)
     juce::int64 lastWheelMs = 0;
@@ -84,6 +85,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
+    bool isHeld() const noexcept { return held; }
     static constexpr float kFineDrag = 0.1f;      // Ctrl / Cmd + drag: a tenth of the movement
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
@@ -93,7 +95,7 @@ public:
 
 private:
     juce::RangedAudioParameter* param = nullptr;
-    bool dragging = false;
+    bool dragging = false, held = false;
     juce::Point<float> downPos, lastPos, fedPos;  // the mouse (at the press, last), and the position the slider is handed instead
     double downProportion = 0.0;                  // where the knob was at the press
     std::unique_ptr<juce::SliderParameterAttachment> attachment;
@@ -108,6 +110,8 @@ public:
     ValueWell (juce::AudioProcessorValueTreeState&, const juce::String& paramID);
     void paint (juce::Graphics&) override;
     void applyThemeColours();
+    /** The size of the text, also of one being typed. */
+    void setTextHeight (float);
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
     /** Shows the parameter's value; not while one is being typed (that would close the box and lose what is typed):
         then the editor's next tick after the typing does it (refreshIfStale). */
@@ -191,6 +195,8 @@ class NeedleMeter : public juce::Component
 public:
     explicit NeedleMeter (bool gainReduction);
     void paint (juce::Graphics&) override;
+    /** Height of the L and R by the two needles, in the meter's own pixels. */
+    void setLegendHeight (float);
 
     /** Targets as proportions of the scale; two = the gain reduction meter with one needle per channel. */
     void setTargets (float u0, float u1, bool two);
@@ -208,7 +214,28 @@ private:
     bool gr = true, twoNeedles = false;
     float x[2] {}, v[2] {}, u[2] {};
     float shownDeg[2] { -50.0f, -50.0f };
+    float legendHeight = 17.3f;
 };
+
+//==============================================================================
+/** The plain words under a control in the Simple view. Not engraved on the panel: they change when the control has
+    nothing to do (its section is switched off). The mouse over them is over the control, for the hint bar. */
+class Words : public juce::Component
+{
+public:
+    explicit Words (juce::Component& c) : control (c) {}
+    void paint (juce::Graphics&) override;
+    void setText (const juce::String&);
+    const juce::String& getText() const noexcept { return text; }
+    juce::Component& getControl() const noexcept { return control; }
+
+private:
+    juce::Component& control;
+    juce::String text;
+};
+
+/** Greyed: the control has nothing to do right now (it still works). Its text stays readable. */
+constexpr float kGreyed = 0.62f;
 
 /** Settings (gear) button: theme and UI scale. */
 class GearButton : public juce::Button

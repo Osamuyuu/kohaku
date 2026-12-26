@@ -7,6 +7,9 @@ namespace kohaku
 
 enum class ThemeId { Sakura = 0, Dark = 1 };
 
+/** Simple: the controls one needs, large, each with a few plain words. Full: everything. */
+enum class ViewId { Simple = 0, Full = 1 };
+
 /** Every colour the editor draws with; one instance per theme. */
 struct Palette
 {
@@ -22,7 +25,7 @@ struct Palette
     juce::Colour wellBg, wellText, wellLine;                 // value wells, buttons
     juce::Colour screwHi, screwLo, screwSlot;
     juce::Colour bar, barText;                               // hint bar
-    juce::Colour buttonOn, buttonOnText;
+    juce::Colour buttonOn, buttonOnText, buttonOnLine;
     juce::Colour popupBg, popupText, popupHeader, popupHighlight, popupHighlightText, editorBg, accent;
     juce::Colour blossom, blossomEye;                        // the blossom caught in the amber drop (transparent = none)
     juce::Colour amberHi, amberLo;                           // the amber drop by the name

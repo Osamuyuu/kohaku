@@ -4,7 +4,7 @@ using namespace kohaku;
 
 namespace
 {
-    constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10, kMenuVersion = 99;
+    constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10;
     constexpr double kOverHoldMs = 1500.0;        // OVER stays lit this long after the output reached 0 dBFS
     constexpr double kStaleMs = 250.0;            // no new audio for this long: the displays go to rest
 
@@ -95,7 +95,7 @@ MainView::MainView (KohakuAudioProcessor& p) : proc (p)
 
     for (auto* l : { &hintLabel, &versionLabel })
     {
-        l->setFont (uiFont (16.0f));
+        l->setFont (uiFont (l == &hintLabel ? kHintFont : kButtonFont));
         l->setMinimumHorizontalScale (1.0f);
         l->setInterceptsMouseClicks (false, false);
         l->setBorderSize ({ 0, 0, 0, 0 });
@@ -178,16 +178,19 @@ MainView::~MainView()
 
 void MainView::layout()
 {
+    const auto& sizes = lettering (ViewId::Full);
     for (int k = 0; k < kNumStepKnobs; ++k)
     {
         stepped[k]->setBounds (SteppedKnob::boundsFor (k));
-        wells[k]->setBounds (box (wellBox (steppedCentre (k))));
+        wells[k]->setBounds (steppedWellBox (k, ViewId::Full));
     }
     for (int k = 0; k < kNumContKnobs; ++k)
     {
         continuous[k]->setBounds (ContinuousKnob::boundsFor (k));
-        wells[kNumStepKnobs + k]->setBounds (box (wellBox (continuousCentre (k))));
+        wells[kNumStepKnobs + k]->setBounds (continuousWellBox (k, ViewId::Full));
     }
+    for (auto* w : wells)
+        w->setTextHeight (sizes.value);
     for (int k = 0; k < kNumLevers; ++k)
         levers[k]->setBounds (Lever::boundsFor (k));
 
@@ -200,12 +203,15 @@ void MainView::layout()
     limLamp.setBounds (lampBox (geo::kLimLampX, geo::kSectionLampY, geo::kSectionLampR));
     heatLamp.setBounds (lampBox (geo::kHeatLampX, geo::kLampY, geo::kLampR));
     overLamp.setBounds (lampBox (geo::kOverLampX, geo::kLampY, geo::kLampR));
-    grMeter.setBounds (box (meterFace (true)));
-    vuMeter.setBounds (box (meterFace (false)));
+    for (auto* m : { &grMeter, &vuMeter })
+    {
+        m->setBounds (box (meterFace (m->isGainReduction())));
+        m->setLegendHeight (sizes.meterNumber);
+    }
 
     // buttons, right to left: gear | Redo | Undo | Copy to B / A | B | A, each as wide as its text needs
-    const auto f = uiFont (16.0f, true);
-    auto widthFor = [&] (const juce::String& t) { return std::ceil (textWidth (f, t)) + 28.0f; };
+    const auto f = uiFont (kButtonFont, true);
+    auto widthFor = [&] (const juce::String& t) { return std::ceil (textWidth (f, t)) + 26.0f; };
     float x = geo::kButtonsRight - geo::kButtonH;
     const float y = geo::kButtonsY, h = geo::kButtonH;
     gearButton.setBounds (box ({ x, y, h, h }));
@@ -220,8 +226,9 @@ void MainView::layout()
     place (bButton, widthFor ("B") + 8.0f, 6.0f);
     place (aButton, widthFor ("A") + 8.0f, 6.0f);
 
-    hintLabel.setBounds (box ({ 16.0f, geo::kHintTop, (float) geo::kWidth - 16.0f - geo::kVersionW - 12.0f, (float) geo::kHeight - geo::kHintTop }));
-    versionLabel.setBounds (box ({ (float) geo::kWidth - geo::kVersionW - 12.0f, geo::kHintTop, geo::kVersionW, (float) geo::kHeight - geo::kHintTop }));
+    const float barH = (float) geo::kHeight - geo::kHintTop, versionX = (float) geo::kWidth - geo::kVersionW - 16.0f;
+    hintLabel.setBounds (box ({ 16.0f, geo::kHintTop, versionX - 28.0f, barH }));
+    versionLabel.setBounds (box ({ versionX, geo::kHintTop, geo::kVersionW, barH }));
 }
 
 void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -241,7 +248,7 @@ void MainView::applyTheme()
     for (auto* w : wells)
         w->applyThemeColours();
     hintLabel.setColour (juce::Label::textColourId, p.barText);
-    versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.75f));
+    versionLabel.setColour (juce::Label::textColourId, p.barText.withAlpha (0.85f));
     plate = {};         // drawn again in the new colours
     repaint();
 }
@@ -274,7 +281,7 @@ juce::PopupMenu MainView::createSettingsMenu()
         m.addItem (kMenuScaleBase + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true,
                    std::abs (theme->getScale() - kScales[i]) < 0.01f);
     m.addSeparator();
-    m.addItem (kMenuVersion, versionLabel.getText(), false);
+    m.addSectionHeader (versionLabel.getText());
     return m;
 }
 
@@ -398,7 +405,7 @@ void MainView::tick (double now)
         k->tick (dt);
 
     levers[kLinkLever]->setInactive (mono);
-    stepped[kGainKnob]->setAlpha (levers[kCompInLever]->isUp() ? 1.0f : 0.45f);
+    stepped[kGainKnob]->setAlpha (levers[kCompInLever]->isUp() ? 1.0f : kGreyed);
 
     for (auto* w : wells)
         w->refreshIfStale();
@@ -422,7 +429,7 @@ void MainView::paint (juce::Graphics& g)
         plate = juce::Image (juce::Image::RGB, juce::roundToInt ((float) geo::kWidth * scale), juce::roundToInt ((float) geo::kHeight * scale), false);
         juce::Graphics pg (plate);
         pg.addTransform (juce::AffineTransform::scale (scale));
-        drawFaceplate (pg, pal());
+        drawFaceplate (pg, pal(), ViewId::Full);
     }
     g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
     g.drawImage (plate, getLocalBounds().toFloat());
