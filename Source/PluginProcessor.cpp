@@ -1,6 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+#include <algorithm>
 #include <cstring>
 
 using namespace kohaku;
@@ -132,6 +133,7 @@ KohakuAudioProcessor::KohakuAudioProcessor()
                 compareList.push_back (rp);
                 rp->addListener (this);
             }
+    jassert (compareList.size() < 31);      // (a bit of Mask each, and one is kOtherSlot)
 }
 
 KohakuAudioProcessor::~KohakuAudioProcessor()
@@ -395,14 +397,26 @@ juce::AudioProcessorEditor* KohakuAudioProcessor::createEditor()
 }
 
 //==============================================================================
+namespace
+{
+    /** Two values of one parameter that are not the same setting (a loaded state may be a rounding away). */
+    bool isOtherValue (float a, float b) noexcept { return std::abs (a - b) > 1.0e-6f; }
+
+    /** Two slots with other settings; one that has not been used yet differs from every one that has. */
+    bool isOtherSlot (const std::vector<float>& a, const std::vector<float>& b) noexcept
+    {
+        return ! std::equal (a.begin(), a.end(), b.begin(), b.end(), [] (float x, float y) { return ! isOtherValue (x, y); });
+    }
+}
+
 bool KohakuAudioProcessor::Snapshot::differsFrom (const Snapshot& o, Mask mask) const noexcept
 {
     if (slot != o.slot || values.size() != o.values.size())
         return true;
     for (size_t i = 0; i < values.size(); ++i)
-        if (((mask >> i) & 1u) != 0 && std::abs (values[i] - o.values[i]) > 1.0e-6f)
+        if (((mask >> i) & 1u) != 0 && isOtherValue (values[i], o.values[i]))
             return true;
-    return false;
+    return (mask & kOtherSlot) != 0 && isOtherSlot (other, o.other);
 }
 
 KohakuAudioProcessor::Snapshot KohakuAudioProcessor::capture() const
@@ -413,10 +427,11 @@ KohakuAudioProcessor::Snapshot KohakuAudioProcessor::capture() const
         s.values.push_back (rp->getValue());
     const juce::ScopedLock sl (compareLock);
     s.slot = activeSlot;
+    s.other = slotValues[1 - activeSlot];
     return s;
 }
 
-// Not called with compareLock held: setting a parameter calls into the host. Only the parameters in the mask are set.
+// Not called with compareLock held: setting a parameter calls into the host. Only what is in the mask is set.
 void KohakuAudioProcessor::apply (const Snapshot& s, Mask mask)
 {
     const auto current = capture();
@@ -427,7 +442,11 @@ void KohakuAudioProcessor::apply (const Snapshot& s, Mask mask)
             slotValues[activeSlot] = current.values;   // leaving a slot (undoing an A / B switch) keeps what it held
             activeSlot = s.slot;
         }
+        if ((mask & kOtherSlot) != 0)
+            slotValues[1 - activeSlot] = s.other;
     }
+    if ((mask & kAllParameters) == 0)
+        return;                                        // (a Copy: nothing the audio thread would have to hear of)
     const SettingsChange change (*this);
     applying = true;
     for (size_t i = 0; i < compareList.size() && i < s.values.size(); ++i)
@@ -524,8 +543,8 @@ bool KohakuAudioProcessor::canRedo() const
     return ! redoStack.empty() && ! changedSinceApply (cur);
 }
 
-// (Undo, Redo and an A / B switch come between two moves of one control: the move after one of them is a step of
-//  its own, however soon it follows the move before)
+// (Undo, Redo, an A / B switch and a Copy come between two moves of one control: the move after one of them is a step
+//  of its own, however soon it follows the move before)
 void KohakuAudioProcessor::undo()
 {
     lastGestureIndex = -1;
@@ -557,7 +576,7 @@ void KohakuAudioProcessor::applyStep (const Step& target, int slotBefore)
         lastApplied = now;
         touched = 0;
     }
-    if (now.slot != slotBefore)
+    if (now.slot != slotBefore || (target.mask & kOtherSlot) != 0)
         savedStateChanged();
 }
 
@@ -605,10 +624,10 @@ void KohakuAudioProcessor::setActiveSlot (int slot)
     {
         const juce::ScopedLock sl (compareLock);
         pushUndoStep (cur, kAllParameters);
-        touched = kAllParameters;
+        touched = kAllParameters | kOtherSlot;      // (what is changed there ends Redo too: a Copy done again would overwrite it)
         slotValues[activeSlot] = cur.values;
         if (slotValues[slot].empty())
-            slotValues[slot] = cur.values;
+            slotValues[slot] = lastApplied.other = cur.values;     // (a slot opened for the first time is no change)
         target.values = slotValues[slot];
         target.slot = slot;
         activeSlot = slot;
@@ -620,8 +639,13 @@ void KohakuAudioProcessor::setActiveSlot (int slot)
 void KohakuAudioProcessor::copyActiveSlotToOther()
 {
     const auto cur = capture();
+    if (! isOtherSlot (cur.values, cur.other))
+        return;
+    lastGestureIndex = -1;
     {
         const juce::ScopedLock sl (compareLock);
+        pushUndoStep (cur, kOtherSlot);
+        touched |= kOtherSlot;
         slotValues[activeSlot] = cur.values;
         slotValues[1 - activeSlot] = cur.values;
     }

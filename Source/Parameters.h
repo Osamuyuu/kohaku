@@ -40,9 +40,10 @@ juce::StringArray limRecoveryTexts();    // "50 ms" .. "800 ms", "Auto 1", "Auto
 juce::StringArray gainTexts();           // "0 dB", "+2 dB" .. "+20 dB"
 juce::StringArray limLevelTexts();       // "-18.0 dBFS" .. "-7.0 dBFS"
 
-/** A number in typed text: the minus sign and en dash count as '-', a decimal comma as a point. False if the
-    text has no digit. */
-bool parseNumber (const juce::String& text, float& value);
+/** The first number in typed text. Full-width digits and signs count as the plain ones, the minus sign and the dashes
+    as '-'. A comma is a decimal comma ("3,5", "0,125") or stands between thousands: always in "1,200.5", and where the
+    control's values go that far (thousands) in "1,200" and "1 200" too. False if the text has no digit. */
+bool parseNumber (const juce::String& text, float& value, bool thousands = false);
 
 /** The plain value (position index for the stepped controls) that typed text stands for, or nothing when the
     text has no value in it (then a value well changes nothing). */
