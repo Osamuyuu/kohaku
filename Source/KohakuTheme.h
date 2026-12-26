@@ -50,7 +50,8 @@ public:
     void setTheme (ThemeId);
     void setScale (float);                 // 0.75 .. 2
     float getScale() const noexcept { return scale; }
-    /** Picks up a theme or scale saved by another copy of the plug-in (cheap: looks at the file's time and size). */
+    /** Picks up a theme or scale saved by another copy of the plug-in (cheap: looks at the file's time and size). A
+        file that cannot be read just now changes nothing; the next call tries again. */
     void syncWithFile();
 
     static ThemeId loadSaved();
@@ -59,6 +60,7 @@ public:
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
 private:
+    void save (const juce::String& key, const juce::var& value);
     void noteFile();
     float scale = 1.0f;
     juce::int64 fileTime = 0, fileSize = -1;

@@ -2054,6 +2054,20 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             check1 ("U9 a theme saved by another copy: picked up by one sync", currentTheme() == ThemeId::Sakura && std::abs (theme.getScale() - 1.0f) < 1.0e-4f);
             check ("U9 ... and the window follows its scale", (float) ed->getWidth(), 1200.0f, 0.0f);
         }
+        // damaged while windows are open (another program writing it, a computer switched off): they stay as they are
+        {
+            theme.setTheme (ThemeId::Dark);
+            theme.setScale (1.25f);
+            testSettings.replaceWithText ("<?xml version=\"1.0\"?><PROPERTIES><VALUE name=\"theme\" val=\"Sa");
+            testSettings.setLastModificationTime (Time::getCurrentTime() + RelativeTime::seconds (10.0));
+            theme.syncWithFile();
+            check1 ("U9 the settings file damaged under an open window: theme and scale stay",
+                    currentTheme() == ThemeId::Dark && std::abs (theme.getScale() - 1.25f) < 1.0e-4f && ed->getWidth() == 1500);
+            theme.setScale (1.0f);
+            check1 ("U9 ... and the next choice writes the whole file again", ThemeManager::loadSaved() == ThemeId::Dark && ThemeManager::loadSavedScale() == 1.0f
+                                                                                  && testSettings.loadFileAsString().contains ("theme"));
+            theme.setTheme (ThemeId::Sakura);
+        }
         // a damaged settings file: Sakura
         {
             const File damaged = testRoot.getChildFile ("Damaged.settings");
