@@ -418,7 +418,7 @@ void MainView::refreshStates()
     {
         const bool ofCompress = k == kThreshWords || k == kRatioWords || k == kGainWords;
         words[k]->setVisible (simple && (k == kCompOffWords ? ! comp : ! ofCompress || comp));
-        words[k]->setText (k == kDriveWords && ! sat               ? ko (u8"SAT이 꺼져 있음")
+        words[k]->setText (k == kDriveWords && ! sat               ? ko (u8"SAT가 꺼져 있음")
                            : k == kMixWords && ! comp && ! limit   ? ko (u8"압축이 꺼져 있음")
                            : k == kInWords && ! in                 ? ko (u8"지금 꺼짐 — 원음 그대로")
                            : k == kOverWords && over               ? ko (in ? u8"0 dBFS에 닿음 — OUTPUT 내리기" : u8"0 dBFS에 닿음")
@@ -479,7 +479,7 @@ juce::String MainView::hintFor (juce::Component* c) const
                     if (x == stepped[k] || x == wells[k])
                         return compressOffHint (steppedSpec (k).caption);
             if (! levers[kSatLever]->isUp() && (x == continuous[kDriveKnob] || x == wells[kNumStepKnobs + kDriveKnob]))
-                return ko (u8"DRIVE — SAT이 꺼져 있어 지금은 색이 입혀지지 않습니다. Full에서 SAT을 올리면 켜집니다");
+                return ko (u8"DRIVE — SAT가 꺼져 있어 지금은 색이 입혀지지 않습니다. Full에서 SAT를 올리면 켜집니다");
             if (! levers[kCompInLever]->isUp() && ! levers[kLimInLever]->isUp() && (x == continuous[kMixKnob] || x == wells[kNumStepKnobs + kMixKnob]))
                 return ko (u8"MIX — COMPRESS와 LIMIT이 모두 꺼져 있어 지금은 섞을 소리가 없습니다");
         }
