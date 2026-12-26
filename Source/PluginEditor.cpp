@@ -235,25 +235,10 @@ void MainView::layout()
         m->setLegendHeight (sizes.meterNumber / (view == ViewId::Simple ? geo::kSimpleMeterScale : 1.0f));
     }
 
-    // buttons, right to left: gear | Simple | Full | Redo | Undo | Copy to B / A | B | A, each as wide as its text
-    // needs. The switch stays where it is in both views, however many settings it counts
-    const auto f = uiFont (kButtonFont, true);
-    auto widthFor = [&] (const juce::String& t) { return std::ceil (textWidth (f, t)) + 26.0f; };
-    float x = geo::kButtonsRight - geo::kButtonH;
-    const float y = geo::kButtonsY, h = geo::kButtonH;
-    gearButton.setBounds (box ({ x, y, h, h }));
-    auto place = [&] (juce::Button& b, float w, float gap)
-    {
-        x -= gap + w;
-        b.setBounds (box ({ x, y, w, h }));
-    };
-    place (fullButton, widthFor ("Full (8)"), 10.0f);
-    place (simpleButton, widthFor ("Simple"), 0.0f);
-    place (redoButton, widthFor ("Redo"), 16.0f);
-    place (undoButton, widthFor ("Undo"), 6.0f);
-    place (copyButton, juce::jmax (widthFor ("Copy to B"), widthFor ("Copy to A")), 16.0f);
-    place (bButton, widthFor ("B") + 8.0f, 6.0f);
-    place (aButton, widthFor ("A") + 8.0f, 6.0f);
+    for (auto [b, where] : std::initializer_list<std::pair<juce::Button*, int>> { { &gearButton, kGearBox }, { &fullButton, kFullBox }, { &simpleButton, kSimpleBox },
+                                                                                  { &redoButton, kRedoBox }, { &undoButton, kUndoBox }, { &copyButton, kCopyBox },
+                                                                                  { &bButton, kBBox }, { &aButton, kABox } })
+        b->setBounds (headerButtonBox (where));
 
     const float barH = (float) geo::kHeight - geo::kHintTop, versionX = (float) geo::kWidth - geo::kVersionW - 16.0f;
     hintBox = box ({ 16.0f, geo::kHintTop, versionX - 28.0f, barH });
@@ -384,8 +369,17 @@ void MainView::refreshHidden()
         hidden = now;
         fullButton.getProperties().set ("lit", ! now.isEmpty());
         fullButton.setButtonText (count);
-        setHint (fullButton, now.isEmpty() ? ko (u8"Full — 모든 기능을 봅니다 (ATTACK, RECOVERY, LIMIT, LINK, SAT, A/B 비교). 소리와 설정은 그대로입니다")
-                                           : ko (u8"Full에서 바꾼 설정 ") + juce::String (now.size()) + ko (u8"개: ") + now.joinIntoString (", "));
+        // the whole list; in a font too wide for that, as much of it as the bar holds and how many more there are
+        auto hint = ko (u8"Full — 모든 기능을 봅니다 (ATTACK, RECOVERY, LIMIT, LINK, SAT, A/B 비교). 소리와 설정은 그대로입니다");
+        for (int shown = now.size(); shown > 0; --shown)
+        {
+            hint = ko (u8"Full에서 바꾼 설정 ") + juce::String (now.size()) + ko (u8"개: ") + now.joinIntoString (", ", 0, shown);
+            if (shown < now.size())
+                hint << ko (u8" 외 ") << now.size() - shown << ko (u8"개");
+            if (textWidth (uiFont (kHintFont), hint) <= (float) wideHintBox.getWidth() - 4.0f)
+                break;
+        }
+        setHint (fullButton, hint);
         redraw (fullButton);
     }
 }
@@ -419,6 +413,7 @@ void MainView::refreshStates()
         ko (u8"소리에 색 입히기"), ko (u8"낮출수록 많이 누름"), ko (u8"누르는 세기"), ko (u8"줄어든 만큼 올리기"),
         ko (u8"압축 전 소리와 섞기"), ko (u8"나가는 크기"), ko (u8"끄면 원음 그대로"), ko (u8"0 dBFS에 닿으면 켜짐"),
         ko (u8"COMPRESS가 꺼져 있음 — Full에서 켭니다") };
+    const bool over = overLamp.getTarget() > 0.5f;
     for (int k = 0; k < kNumWords; ++k)
     {
         const bool ofCompress = k == kThreshWords || k == kRatioWords || k == kGainWords;
@@ -426,7 +421,9 @@ void MainView::refreshStates()
         words[k]->setText (k == kDriveWords && ! sat               ? ko (u8"SAT이 꺼져 있음")
                            : k == kMixWords && ! comp && ! limit   ? ko (u8"압축이 꺼져 있음")
                            : k == kInWords && ! in                 ? ko (u8"지금 꺼짐 — 원음 그대로")
-                                                                   : usual[k]);
+                           : k == kOverWords && over               ? ko (in ? u8"0 dBFS에 닿음 — OUTPUT 내리기" : u8"0 dBFS에 닿음")
+                                                                   : usual[k],
+                           k == kOverWords && over);
     }
 }
 

@@ -2408,8 +2408,12 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         setP (pid::output, 12.0f);
         runAudio (1.0);
         check1 ("U21 OVER lights when the output reaches 0 dBFS", view->overLamp.getBrightness() > 0.95f && view->overLamp.isVisible());
+        checkText ("U21 ... and the words under it say what to do", view->words[kOverWords]->getText(), ko (u8"0 dBFS에 닿음 — OUTPUT 내리기"));
         check1 ("U21 both meters move", view->grMeter.getAngleDeg (0) > -45.0f && view->vuMeter.getAngleDeg (0) > 0.0f);
         allDefault();
+        for (int i = 0; i < 40; ++i)
+            tickView (50.0);
+        checkText ("U21 ... until 1.5 s after the last peak", view->words[kOverWords]->getText(), ko (u8"0 dBFS에 닿으면 켜짐"));
         const float knobScale = placeStepped (kThreshKnob, ViewId::Simple).getScaleFactor(), meterScale = placeMeter (true, ViewId::Simple).getScaleFactor();
         check1 ("U21 enlarged: knobs " + String (knobScale, 2) + " x, meters " + String (meterScale, 2) + " x", knobScale >= 1.15f && knobScale <= 1.5f && meterScale >= 1.5f);
         // what is not in Simple cannot be reached there
@@ -2469,7 +2473,6 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         setP (pid::link, 0.0f);
         setP (pid::sat, 0.0f);
         checkText ("U22 everything at once", count(), "Full (8)");
-        const auto longest = listed();
         setP (pid::compIn, 0.0f);
         checkText ("U22 COMPRESS off: its ATTACK and RECOVERY do nothing, COMPRESS itself counts", count(), "Full (7)");
         setP (pid::mix, 0.0f);
@@ -2483,17 +2486,25 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         show (ViewId::Full);
         checkText ("U22 in Full itself: no number", view->fullButton.getButtonText(), "Full");
         show (ViewId::Simple);
-        // the longest list is read whole, also in a wider font: then it takes the version's place
-        for (float stretch : { 1.0f, 1.12f })
+        // the longest list is read whole; in a wider font it takes the version's place, and in one much too wide it ends
+        // with how many more there are
+        for (float stretch : { 1.0f, 1.12f, 1.4f })
         {
             setFontStretchForTesting (stretch);
             view->hintLabel.setFont (uiFont (kHintFont));
+            setP (pid::sat, 1.0f);
+            (void) count();
+            setP (pid::sat, 0.0f);          // (a change: the list is written anew)
+            (void) count();
+            const auto list = listed();
             view->showHint ({});
-            view->showHint (longest);
-            const float need = textWidth (uiFont (kHintFont), longest), room = (float) view->hintLabel.getWidth();
-            check1 ("U22 the longest list" + String (stretch > 1.0f ? " in a font 12 % wider" : "") + ": " + String (need, 0) + " of " + String (room, 0) + " px, the version "
-                        + (view->versionLabel.isVisible() ? "beside it" : "gives way"),
-                    need <= room && (! view->versionLabel.isVisible() || view->hintLabel.getRight() < view->versionLabel.getX()));
+            view->showHint (list);
+            const float need = textWidth (uiFont (kHintFont), list), room = (float) view->hintLabel.getWidth();
+            const int named = StringArray::fromTokens (list.fromFirstOccurrenceOf (": ", false, false), ",", {}).size();
+            const int more = list.contains (ko (u8" 외 ")) ? list.fromLastOccurrenceOf (ko (u8" 외 "), false, false).getIntValue() : 0;
+            check1 ("U22 all eight" + String (stretch > 1.0f ? ", font " + String (roundToInt ((stretch - 1.0f) * 100.0f)) + " % wider" : String()) + ": " + String (named) + " named, "
+                        + String (more) + " more; " + String (need, 0) + " of " + String (room, 0) + " px, the version " + (view->versionLabel.isVisible() ? "beside it" : "gives way"),
+                    need <= room && named + more == 8 && (stretch > 1.0f || more == 0) && (! view->versionLabel.isVisible() || view->hintLabel.getRight() < view->versionLabel.getX()));
         }
         setFontStretchForTesting (1.0f);
         view->hintLabel.setFont (uiFont (kHintFont));
@@ -2723,6 +2734,11 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             for (int state = 0; state < 4; ++state)
             {
                 setState (state);
+                if (state == 1)         // with OVER lit
+                {
+                    setP (pid::output, 12.0f);
+                    runAudio (0.5);
+                }
                 const auto m = measureTexts (geo::kWidth, geo::kHeight, 1.0f, drawAll);
                 wholeAndApart (m, problems);
                 texts += (int) m.texts.size();
@@ -2968,8 +2984,10 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (auto v : { ViewId::Simple, ViewId::Full })
         {
             allDefault();
-            setP (pid::compThresh, 9.0f);       // -24 dBFS: a few dB of gain reduction on the test signal
+            setP (pid::compThresh, 9.0f);       // -24 dBFS: a few dB of gain reduction on the test signal,
+            setP (pid::compGain, 2.0f);         // which GAIN puts back
             setP (pid::drive, 4.0f);
+            setP (pid::output, -5.0f);
             setP (pid::limIn, v == ViewId::Full ? 1.0f : 0.0f);
             show (v);
             for (auto t : { ThemeId::Sakura, ThemeId::Dark })
@@ -2992,10 +3010,10 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             themes.setTheme (t);
             allDefault();
             setP (pid::compThresh, 9.0f);
+            setP (pid::compAttack, 0.0f);
             setP (pid::limIn, 1.0f);
-            setP (pid::limLevel, 4.0f);
             setP (pid::link, 0.0f);
-            setP (pid::output, 9.0f);
+            setP (pid::output, 12.0f);          // over 0 dBFS: OVER lit
             runAudio (2.6);
             view->showHint (view->hintFor (&view->fullButton));
             const auto name = "simple_" + String (themeName (t)).toLowerCase();

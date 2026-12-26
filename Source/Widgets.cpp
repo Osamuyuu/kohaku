@@ -703,14 +703,17 @@ void NeedleMeter::setLegendHeight (float h)
 //==============================================================================
 void Words::paint (juce::Graphics& g)
 {
-    engraveText (g, pal(), text, getLocalBounds().toFloat(), uiFont (lettering (ViewId::Simple).words), juce::Justification::centred, pal().inkDim);
+    const auto& p = pal();
+    engraveText (g, p, text, getLocalBounds().toFloat(), uiFont (lettering (ViewId::Simple).words, warning), juce::Justification::centred,
+                 ! warning ? p.inkDim : p.light ? p.meterRed : p.lampRedOn);
 }
 
-void Words::setText (const juce::String& t)
+void Words::setText (const juce::String& t, bool warn)
 {
-    if (t == text)
+    if (t == text && warn == warning)
         return;
     text = t;
+    warning = warn;
     redraw (*this);
 }
 

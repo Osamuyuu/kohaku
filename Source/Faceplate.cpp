@@ -207,7 +207,7 @@ namespace
                             T { 0, true }, T { 1, false }, T { 2, false }, T { 3, true } })
             {
                 const float a = rad (needleDeg (vuProportion (t.v)));
-                const auto a0 = polar (pivot, geo::kArcR, a), a1 = polar (pivot, geo::kArcR + (t.label ? 9.0f : 6.0f), a);
+                const auto a0 = polar (pivot, geo::kArcR, a), a1 = polar (pivot, geo::kArcR + (t.label ? 9.0f : t.v > 0.0f ? 8.5f : 6.0f), a);
                 g.setColour (t.v > 0.0f ? p.meterRed : p.meterInk);
                 g.drawLine (a0.x, a0.y, a1.x, a1.y, t.label ? 2.0f : 1.4f);
                 if (t.label)
@@ -466,12 +466,27 @@ juce::AffineTransform placeOverLamp (ViewId view)
 juce::Rectangle<int> steppedWellBox (int knob, ViewId view) { return wellBox (steppedCentre (knob)).transformedBy (placeStepped (knob, view)).toNearestInt(); }
 juce::Rectangle<int> continuousWellBox (int knob, ViewId view) { return wellBox (continuousCentre (knob)).transformedBy (placeContinuous (knob, view)).toNearestInt(); }
 
+juce::Rectangle<int> headerButtonBox (int button)
+{
+    struct Room { const char* widest; float around, gap; };      // (gap: to the button on its right)
+    static const Room rooms[kNumHeaderButtons] = { { "", 0.0f, 0.0f }, { "Full (8)", 26.0f, 10.0f }, { "Simple", 26.0f, 0.0f }, { "Redo", 26.0f, 16.0f },
+                                                   { "Undo", 26.0f, 6.0f }, { "Copy to A", 26.0f, 16.0f }, { "B", 34.0f, 6.0f }, { "A", 34.0f, 6.0f } };
+    const auto f = uiFont (kButtonFont, true);
+    float x = geo::kButtonsRight - geo::kButtonH, w = geo::kButtonH;
+    for (int k = 1; k <= button; ++k)
+    {
+        w = std::ceil (textWidth (f, rooms[k].widest)) + rooms[k].around;
+        x -= rooms[k].gap + w;
+    }
+    return Rect (x, geo::kButtonsY, w, geo::kButtonH).toNearestInt();
+}
+
 juce::Rectangle<int> wordsBox (int words)
 {
     const float x[] = { geo::kSimpleDriveX, geo::kSimpleThreshX, geo::kSimpleRatioX, geo::kSimpleGainX, geo::kSimpleMixX, geo::kSimpleOutputX,
                         geo::kSimpleMasterX, geo::kSimpleMasterX, geo::kSimpleRatioX };
-    const float y = words == kInWords ? geo::kSimpleLeverY + 68.0f : words == kOverWords ? geo::kSimpleOverY + 30.0f : geo::kSimpleKnobY + geo::kSimpleWordsDy;
-    const float w = words == kMixWords || words == kOutputWords ? 156.0f : words == kCompOffWords ? 560.0f : 188.0f;
+    const float y = words == kInWords ? geo::kSimpleLeverY + 64.0f : words == kOverWords ? geo::kSimpleOverY + 30.0f : geo::kSimpleKnobY + geo::kSimpleWordsDy;
+    const float w = words == kMixWords ? 176.0f : words == kOutputWords ? 136.0f : words == kInWords || words == kOverWords ? 300.0f : words == kCompOffWords ? 560.0f : 188.0f;
     return Rect (w, geo::kSimpleWordsH).withCentre ({ x[words], y }).toNearestInt();
 }
 
@@ -689,9 +704,14 @@ void drawFaceplate (juce::Graphics& g, const Palette& p, ViewId view)
         const auto title = uiFont (30.0f, true).withExtraKerningFactor (0.12f);
         const float tw = textWidth (title, "KOHAKU");
         engrave (g, p, "KOHAKU", { 120.0f, 14.0f, tw + 8.0f, 56.0f }, title, J::centredLeft, p.ink, "title");
-        const auto sub = uiFont (sizes.small).withExtraKerningFactor (0.1f);
+        // the words after it are spaced out as far as the buttons leave room
         const juce::String subText ("DIODE BRIDGE COMPRESSOR");
-        engrave (g, p, subText, { 120.0f + tw + 22.0f, 20.0f, textWidth (sub, subText) + 8.0f, 50.0f }, sub, J::centredLeft, p.inkDim, "title");
+        auto sub = uiFont (sizes.small);
+        const float x = 120.0f + tw + 22.0f, room = (float) headerButtonBox (simple ? kUndoBox : kABox).getX() - 20.0f - x;
+        const float spacing = (room - textWidth (sub, subText)) / ((float) subText.length() * sub.getHeight());
+        sub.setExtraKerningFactor (juce::jlimit (0.0f, 0.1f, spacing));
+        if (spacing > 0.0f)
+            engrave (g, p, subText, { x, 20.0f, textWidth (sub, subText) + 8.0f, 50.0f }, sub, J::centredLeft, p.inkDim, "title");
     }
 
     const float knobScale = simple ? geo::kSimpleKnobScale : 1.0f;

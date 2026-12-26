@@ -225,13 +225,15 @@ class Words : public juce::Component
 public:
     explicit Words (juce::Component& c) : control (c) {}
     void paint (juce::Graphics&) override;
-    void setText (const juce::String&);
+    /** warn: in red. */
+    void setText (const juce::String&, bool warn = false);
     const juce::String& getText() const noexcept { return text; }
     juce::Component& getControl() const noexcept { return control; }
 
 private:
     juce::Component& control;
     juce::String text;
+    bool warning = false;
 };
 
 /** Greyed: the control has nothing to do right now (it still works). Its text stays readable. */

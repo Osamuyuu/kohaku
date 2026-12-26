@@ -34,7 +34,7 @@ namespace geo
 
     // knob units
     constexpr float kCapR = 34.0f, kDriveR = 38.0f, kDotR = 44.0f, kLabelClear = 52.0f, kLabelH = 18.0f, kScaleFont = 17.3f;
-    constexpr float kWellW = 100.0f, kWellH = 26.0f, kWellDy = 61.0f, kNameDy = 100.0f;    // (the name's middle)
+    constexpr float kWellW = 108.0f, kWellH = 26.0f, kWellDy = 61.0f, kNameDy = 100.0f;    // (the name's middle)
     constexpr float kRotaryHalf = 135.0f;
     constexpr float kRotaryStart = 3.9269908169872414f, kRotaryEnd = 8.6393797973719312f;   // 1.25 pi .. 2.75 pi (7 to 5 o'clock)
 
@@ -46,12 +46,12 @@ namespace geo
 
     // the Simple view: six knobs, the meters, OVER and the master IN, moved here and enlarged. The meters end where the
     // groove between GAIN and MIX runs, OVER and IN stand above MIX and OUTPUT
-    constexpr float kSimpleKnobScale = 1.15f, kSimpleMeterScale = 1.52f, kSimpleMasterScale = 1.9f;
-    constexpr float kSimpleKnobY = 402.0f, kSimpleGrooveY = 316.0f, kSimpleGroove1 = 248.0f, kSimpleGroove2 = 834.0f, kSimpleGrooveTop = 328.0f;
-    constexpr float kSimpleDriveX = 142.0f, kSimpleThreshX = 349.0f, kSimpleRatioX = 541.0f, kSimpleGainX = 733.0f, kSimpleMixX = 913.0f, kSimpleOutputX = 1067.0f;
+    constexpr float kSimpleKnobScale = 1.15f, kSimpleMeterScale = 1.5f, kSimpleMasterScale = 1.9f;
+    constexpr float kSimpleKnobY = 402.0f, kSimpleGrooveY = 316.0f, kSimpleGroove1 = 248.0f, kSimpleGroove2 = 824.0f, kSimpleGrooveTop = 328.0f;
+    constexpr float kSimpleDriveX = 145.0f, kSimpleThreshX = 344.0f, kSimpleRatioX = 536.0f, kSimpleGainX = 728.0f, kSimpleMixX = 912.0f, kSimpleOutputX = 1065.0f;
     constexpr float kSimpleWordsDy = 140.0f, kSimpleWordsH = 24.0f;     // the plain words under a knob (their middle)
-    constexpr float kSimpleMeterY = 78.0f, kSimpleGrX = 60.0f, kSimpleVuX = 454.0f;
-    constexpr float kSimpleMasterX = 990.0f, kSimpleOverY = 100.0f, kSimpleMasterGrooveY = 153.0f, kSimpleLeverY = 222.0f;
+    constexpr float kSimpleMeterY = 80.0f, kSimpleGrX = 60.0f, kSimpleVuX = 449.0f;
+    constexpr float kSimpleMasterX = 984.0f, kSimpleOverY = 100.0f, kSimpleMasterGrooveY = 153.0f, kSimpleLeverY = 222.0f;
 }
 
 /** Letter heights in logical pixels as they are seen (a font's height is its ascent and descent together: a third
@@ -114,6 +114,11 @@ const ContinuousSpec& continuousSpec (int knob);
 juce::Point<float> continuousCentre (int knob);
 /** Pointer angle of a value: -135 .. +135 degrees from 12 o'clock (radians). */
 float continuousAngle (int knob, float value) noexcept;
+
+/** The buttons of the header, from right to left: the gear, then each as wide as its text needs (measured, since fonts
+    differ between systems). The switch has room for its count, so it stays where it is in both views. */
+enum HeaderButton { kGearBox, kFullBox, kSimpleBox, kRedoBox, kUndoBox, kCopyBox, kBBox, kABox, kNumHeaderButtons };
+juce::Rectangle<int> headerButtonBox (int button);
 
 /** Value well under a knob centred at c. */
 juce::Rectangle<float> wellBox (juce::Point<float> c);
