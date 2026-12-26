@@ -134,6 +134,8 @@ static int brandHits (const String& text)
     return n;
 }
 
+static int copyAndTypedValueTests();     // at the end of this file
+
 int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
     ScopedJuceInitialiser_GUI init;
@@ -2149,9 +2151,372 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         p->removeListener (&gestures);
     proc->editorBeingDeleted (edOwner.get());
     edOwner.reset();
+    fails += copyAndTypedValueTests();
     // the settings the tests saved go with them
     ThemeManager::setSettingsFileForTesting ({});
     check1 ("the temp folder of the tests is gone", testRoot.getFileName().startsWith ("KohakuUiShot_") && testRoot.deleteRecursively() && ! testRoot.exists());
     say (fails == 0 ? "UI TESTS: ALL PASS" : "UI TESTS: " + String (fails) + " FAILED");
     return fails == 0 ? 0 : 1;
+}
+
+// ==================================================================== U12 Copy is an Undo step; U4 typed values
+/** Returns the number of failed checks. Uses the temp settings main() has set. */
+static int copyAndTypedValueTests()
+{
+    int fails = 0;
+    auto check1 = [&] (const String& what, bool ok)
+    {
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what);
+    };
+    auto checkText = [&] (const String& what, const String& got, const String& want)
+    {
+        const bool ok = got == want;
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what + ": '" + got + "'" + (ok ? String() : ", want '" + want + "'"));
+    };
+
+    auto makeProc = []
+    {
+        auto p = std::make_unique<KohakuAudioProcessor>();
+        p->setPlayConfigDetails (2, 2, 48000.0, 512);
+        p->setClockForTesting (fakeClock);
+        p->prepareToPlay (48000.0, 512);
+        return p;
+    };
+    auto hostSets = [] (KohakuAudioProcessor& p, const String& id, float plain)
+    {
+        auto* prm = p.apvts.getParameter (id);
+        prm->setValueNotifyingHost (prm->convertTo0to1 (plain));
+    };
+    // what every control of the window does: its parameter moves inside a gesture
+    auto move = [&] (KohakuAudioProcessor& p, const String& id, float plain, uint32 afterMs = 1000)
+    {
+        fakeMs += afterMs;
+        auto* prm = p.apvts.getParameter (id);
+        prm->beginChangeGesture();
+        hostSets (p, id, plain);
+        prm->endChangeGesture();
+    };
+    auto plainOf = [] (KohakuAudioProcessor& p, const String& id)
+    {
+        auto* prm = p.apvts.getParameter (id);
+        return prm->convertFrom0to1 (prm->getValue());
+    };
+    auto saved = [] (KohakuAudioProcessor& p)
+    {
+        MemoryBlock mb;
+        p.getStateInformation (mb);
+        return mb;
+    };
+    // a setting of slot A (0) or B (1) as the project saves it; "unused" for a slot that has never been used
+    auto inSlot = [&] (KohakuAudioProcessor& p, int slot, const String& id)
+    {
+        const auto mb = saved (p);
+        const auto xml = AudioProcessor::getXmlFromBinary (mb.getData(), (int) mb.getSize());
+        if (xml != nullptr)
+            if (auto* compare = xml->getChildByName ("Compare"))
+                for (auto* s : compare->getChildWithTagNameIterator ("Slot"))
+                    if (s->getIntAttribute ("index", -1) == slot)
+                        return String (s->getDoubleAttribute (id), 1);
+        return String ("unused");
+    };
+
+    say ("Copy to the other slot is an Undo step:");
+    {
+        auto p = makeProc();
+        // B its own settings, then back on A
+        p->setActiveSlot (1);
+        move (*p, pid::mix, 70.0f);
+        move (*p, pid::drive, 6.0f);
+        p->setActiveSlot (0);
+        move (*p, pid::mix, 40.0f);
+        HostListener host;
+        p->addListener (&host);
+        struct Moves : AudioProcessorParameter::Listener
+        {
+            int n = 0;
+            void parameterValueChanged (int, float) override { ++n; }
+            void parameterGestureChanged (int, bool) override { ++n; }
+        } moves;
+        for (auto* prm : p->getParameters())
+            prm->addListener (&moves);
+        const auto before = saved (*p);
+        const int steps = p->getHistorySizeForTesting();
+        p->copyActiveSlotToOther();
+        const auto copied = saved (*p);
+        checkText ("U12 Copy to B: B has A's MIX, DRIVE", inSlot (*p, 1, pid::mix) + " " + inSlot (*p, 1, pid::drive), "40.0 0.0");
+        checkText ("U12 ... one more step", String (p->getHistorySizeForTesting() - steps), "1");
+        checkText ("U12 ... the host told once that the project has changed", String (host.stateChanges), "1");
+        p->copyActiveSlotToOther();
+        checkText ("U12 Copy again, both slots equal: no step, the host not told",
+                   String (p->getHistorySizeForTesting() - steps) + " " + String (host.stateChanges), "1 1");
+        p->undo();
+        checkText ("U12 Undo: B as it was before the Copy", inSlot (*p, 1, pid::mix) + " " + inSlot (*p, 1, pid::drive), "70.0 6.0");
+        checkText ("U12 ... A untouched, still on A", inSlot (*p, 0, pid::mix) + " " + String (p->getActiveSlot()), "40.0 0");
+        check1 ("U12 ... the saved project is the one before the Copy, byte for byte", saved (*p) == before);
+        checkText ("U12 ... the host told", String (host.stateChanges), "2");
+        check1 ("U12 ... Redo offered", p->canRedo());
+        p->redo();
+        check1 ("U12 Redo: the project as after the Copy, byte for byte", saved (*p) == copied);
+        checkText ("U12 ... the host told", String (host.stateChanges), "3");
+        checkText ("U12 Copy, Undo and Redo moved no parameter (the audio thread sees nothing of them)", String (moves.n), "0");
+        for (auto* prm : p->getParameters())
+            prm->removeListener (&moves);
+        p->removeListener (&host);
+        // the steps before the Copy are reached after it
+        p->undo();
+        p->undo();
+        checkText ("U12 two more Undos: the Copy, then MIX moved before it", inSlot (*p, 1, pid::mix) + " " + inSlot (*p, 0, pid::mix), "70.0 100.0");
+        p->redo();
+        p->redo();
+        check1 ("U12 Redo twice: the project as after the Copy", saved (*p) == copied);
+    }
+    {
+        // a Copy between two moves of one control that follow each other quickly
+        auto p = makeProc();
+        p->setActiveSlot (1);
+        move (*p, pid::mix, 70.0f);
+        p->setActiveSlot (0);
+        move (*p, pid::mix, 60.0f);
+        fakeMs += 100;
+        p->copyActiveSlotToOther();
+        move (*p, pid::mix, 50.0f, 100);
+        p->undo();
+        checkText ("U12 MIX, Copy, MIX again within 0.4 s; Undo: the last move (A, B)", inSlot (*p, 0, pid::mix) + " " + inSlot (*p, 1, pid::mix), "60.0 60.0");
+        p->undo();
+        checkText ("U12 ... Undo: the Copy", inSlot (*p, 0, pid::mix) + " " + inSlot (*p, 1, pid::mix), "60.0 70.0");
+        p->undo();
+        checkText ("U12 ... Undo: the first move", inSlot (*p, 0, pid::mix) + " " + inSlot (*p, 1, pid::mix), "100.0 70.0");
+        // the host's automation after a Copy stays where it is
+        move (*p, pid::output, 3.0f);
+        p->copyActiveSlotToOther();
+        hostSets (*p, pid::compThresh, 3.0f);
+        p->undo();
+        checkText ("U12 Copy, then the host moves THRESHOLD; Undo: B back, THRESHOLD the host's",
+                   inSlot (*p, 1, pid::mix) + " " + String (roundToInt (plainOf (*p, pid::compThresh))), "70.0 3");
+        // a Copy ends what Redo offers, also after a look at the other slot
+        p->undo();
+        check1 ("U12 OUTPUT undone: Redo offered", p->canRedo());
+        p->copyActiveSlotToOther();
+        check1 ("U12 ... then a Copy: Redo gone", ! p->canRedo());
+        p->setActiveSlot (1);
+        p->setActiveSlot (0);
+        check1 ("U12 ... and still gone after B and A", ! p->canRedo());
+        // what Redo offers may be a Copy: it must not come over something done in the other slot since
+        p->undo();
+        p->undo();
+        p->undo();
+        checkText ("U12 A, B and the Copy undone", inSlot (*p, 1, pid::mix) + (p->canRedo() ? " Redo" : ""), "70.0 Redo");
+        p->setActiveSlot (1);
+        p->setActiveSlot (0);
+        check1 ("U12 ... a look at B: Redo still offered", p->canRedo());
+        p->setActiveSlot (1);
+        move (*p, pid::mix, 80.0f);
+        p->setActiveSlot (0);
+        check1 ("U12 ... MIX moved on B: Redo gone", ! p->canRedo());
+        p->redo();
+        checkText ("U12 ... and B keeps it", inSlot (*p, 1, pid::mix), "80.0");
+    }
+    {
+        // B never used: Undo leaves it unused again (it starts as a copy of A when it is opened)
+        auto p = makeProc();
+        move (*p, pid::mix, 40.0f);
+        const auto before = saved (*p);
+        p->copyActiveSlotToOther();
+        checkText ("U12 Copy to B, never used before", inSlot (*p, 1, pid::mix), "40.0");
+        p->undo();
+        check1 ("U12 ... Undo: B unused again, byte for byte", saved (*p) == before && inSlot (*p, 1, pid::mix) == "unused");
+        move (*p, pid::mix, 30.0f);
+        move (*p, pid::mix, 20.0f);
+        p->undo();
+        p->setActiveSlot (1);
+        checkText ("U12 ... so B opens as a copy of A as it is now", String (plainOf (*p, pid::mix), 1), "30.0");
+        p->setActiveSlot (0);
+        check1 ("U12 ... which costs no Redo", p->canRedo());
+        p->setActiveSlot (1);
+        // a loaded project has no Copy to undo
+        p->copyActiveSlotToOther();
+        move (*p, pid::mix, 20.0f);
+        p->copyActiveSlotToOther();
+        const auto state = saved (*p);
+        p->setStateInformation (state.getData(), (int) state.getSize());
+        check1 ("U12 a project loaded: nothing to undo or redo", ! p->canUndo() && ! p->canRedo());
+        check1 ("U12 ... saved again: the same bytes", saved (*p) == state);
+    }
+    {
+        // a long history of moves, switches, Copies, Undos and Redos against a model that keeps whole projects
+        struct Whole
+        {
+            int v[2][3] {}, slot = 0;
+            bool operator== (const Whole& o) const
+            {
+                for (int s = 0; s < 2; ++s)
+                    for (int k = 0; k < 3; ++k)
+                        if (v[s][k] != o.v[s][k])
+                            return false;
+                return slot == o.slot;
+            }
+        };
+        const String ids[] = { pid::mix, pid::drive, pid::compThresh };
+        Random rng (4711);
+        int wrong = 0, ops = 0, copies = 0, redos = 0;
+        String first;
+        for (int run = 0; run < 40; ++run)
+        {
+            auto p = makeProc();
+            p->setActiveSlot (1);
+            p->setActiveSlot (0);
+            const auto fresh = saved (*p);
+            p->setStateInformation (fresh.getData(), (int) fresh.getSize());    // both slots used, no history
+            auto now = [&]
+            {
+                Whole w;
+                for (int s = 0; s < 2; ++s)
+                    for (int k = 0; k < 3; ++k)
+                        w.v[s][k] = roundToInt (inSlot (*p, s, ids[k]).getFloatValue());
+                w.slot = p->getActiveSlot();
+                return w;
+            };
+            std::vector<Whole> past, future;
+            Whole want = now(), applied = want;     // applied: what the last Undo / Redo left. Redo goes on from there only
+            auto redoOffered = [&] { return ! future.empty() && want == applied; };
+            String did;
+            for (int k = 0; k < 60; ++k)
+            {
+                const int what = rng.nextInt (12);
+                auto next = want;
+                if (what < 4)
+                {
+                    const int id = rng.nextInt (3), to = rng.nextInt (4);
+                    did << " " << ids[id] << to;
+                    next.v[want.slot][id] = to;
+                    move (*p, ids[id], (float) to, rng.nextBool() ? 1000u : 500u);
+                }
+                else if (what < 6)
+                {
+                    did << " " << (want.slot == 0 ? "B" : "A");
+                    next.slot = 1 - want.slot;
+                    p->setActiveSlot (next.slot);
+                }
+                else if (what < 8)
+                {
+                    did << " copy";
+                    ++copies;
+                    for (int j = 0; j < 3; ++j)
+                        next.v[1 - want.slot][j] = want.v[want.slot][j];
+                    p->copyActiveSlotToOther();
+                }
+                else if (what < 10 || ! redoOffered())
+                {
+                    did << " undo";
+                    if (! past.empty())
+                    {
+                        if (! (want == applied))
+                            future.clear();
+                        future.push_back (want);
+                        next = want = applied = past.back();
+                        past.pop_back();
+                    }
+                    p->undo();
+                }
+                else
+                {
+                    did << " redo";
+                    ++redos;
+                    past.push_back (want);
+                    next = want = applied = future.back();
+                    future.pop_back();
+                    p->redo();
+                }
+                if (! (next == want))       // an edit (one that changes nothing is no step)
+                {
+                    past.push_back (want);
+                    want = next;
+                }
+                ++ops;
+                if (! (now() == want) || p->canUndo() == past.empty() || p->canRedo() != redoOffered())
+                {
+                    ++wrong;
+                    if (first.isEmpty())
+                        first = "run " + String (run) + ":" + did;
+                    break;
+                }
+            }
+        }
+        check1 ("U12 " + String (ops) + " random moves, switches, Copies (" + String (copies) + "), Undos and Redos (" + String (redos) + "): both slots, the active one and the two buttons as in a model"
+                    + (wrong == 0 ? String() : ", wrong in " + String (wrong) + " of 40 runs, first " + first), wrong == 0);
+    }
+
+    say ("typed values:");
+    {
+        auto p = makeProc();
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorIfNeeded());
+        auto& v = dynamic_cast<KohakuAudioProcessorEditor*> (e.get())->getView();
+        v.useManualClockForTesting();
+        // Copy in the window: Undo lights up with the click
+        v.copyButton.onClick();
+        check1 ("U12 the Copy button: Undo lit at once", v.undoButton.isEnabled());
+        v.undoButton.onClick();
+        check1 ("U12 ... the Undo button: Undo dark, Redo lit", ! v.undoButton.isEnabled() && v.redoButton.isEnabled());
+
+        auto type = [] (ValueWell& w, const String& text)
+        {
+            w.showEditor();
+            if (auto* te = w.getCurrentTextEditor())
+                te->setText (text, false);
+            w.hideEditor (false);       // what Enter does
+        };
+        auto u = [] (const char* utf8) { return String::fromUTF8 (utf8); };
+        auto& rec = v.wellFor (kCompRecKnob);
+        auto& limRec = v.wellFor (kLimRecKnob);
+        auto& ratio = v.wellFor (kRatioKnob);
+        auto& mix = v.continuousWell (kMixKnob);
+        auto& drive = v.continuousWell (kDriveKnob);
+        auto& output = v.continuousWell (kOutputKnob);
+        struct Typed { ValueWell& well; const char* name; String text; const char* want; };
+        const Typed list[] = {
+            // a comma before three digits: thousands where the control has them, else a decimal comma
+            { rec, "RECOVERY", "1,500", "1500 ms" }, { rec, "RECOVERY", "1,500 ms", "1500 ms" }, { rec, "RECOVERY", "1 500", "1500 ms" },
+            { rec, "RECOVERY", "1,500.0", "1500 ms" }, { rec, "RECOVERY", "1500", "1500 ms" }, { rec, "RECOVERY", "0,400 s", "400 ms" },
+            { rec, "RECOVERY", "1,5 s", "1500 ms" }, { rec, "RECOVERY", "1,500 s", "1500 ms" }, { rec, "RECOVERY", "400,25", "400 ms" },
+            { limRec, "LIMIT RECOVERY", "1,000", "800 ms" }, { limRec, "LIMIT RECOVERY", "0,2 s", "200 ms" },
+            { mix, "MIX", "12,5", "12.5 %" }, { mix, "MIX", "1,000", "1 %" }, { drive, "DRIVE", "0,500", "+0.5 dB" },
+            // A with the Korean input on; "auto" typed the same way
+            { rec, "RECOVERY", u ("\xe3\x85\x81" "2"), "Auto 2" }, { rec, "RECOVERY", u ("\xe3\x85\x81 1"), "Auto 1" },
+            { rec, "RECOVERY", u ("\xeb\xa9\xb0\xec\x83\x88 2"), "Auto 2" }, { limRec, "LIMIT RECOVERY", u ("\xe3\x85\x81" "2"), "Auto 2" },
+            // only the first number counts
+            { ratio, "RATIO", "4;1", "4:1" }, { ratio, "RATIO", u ("4\xef\xbc\x9a" "1"), "4:1" }, { ratio, "RATIO", "4 1", "4:1" },
+            { ratio, "RATIO", "1.5:1", "1.5:1" }, { ratio, "RATIO", "3", "3:1" }, { mix, "MIX", "1/3", "1 %" }, { mix, "MIX", "50 % 2", "50 %" },
+            // full-width digits and signs, the dashes
+            { rec, "RECOVERY", u ("\xef\xbc\x91\xef\xbc\x95\xef\xbc\x90\xef\xbc\x90"), "1500 ms" }, { rec, "RECOVERY", u ("\xef\xbc\xa1\xef\xbc\x92"), "Auto 2" },
+            { mix, "MIX", u ("\xef\xbc\x95\xef\xbc\x90\xef\xbc\x85"), "50 %" }, { drive, "DRIVE", u ("\xef\xbc\x8b\xef\xbc\x91\xef\xbc\x8e\xef\xbc\x95"), "+1.5 dB" },
+            { output, "OUTPUT", u ("\xef\xbc\x8d\xef\xbc\x93\xef\xbc\x8c\xef\xbc\x95"), "-3.5 dB" }, { output, "OUTPUT", u ("\xe2\x88\x92" "3"), "-3.0 dB" },
+            { output, "OUTPUT", u ("\xe2\x80\x93" "3"), "-3.0 dB" }, { output, "OUTPUT", u ("\xe2\x80\x94" "3"), "-3.0 dB" },
+            { output, "OUTPUT", "- 3 dB", "-3.0 dB" }, { output, "OUTPUT", "-.5", "-0.5 dB" } };
+        for (const auto& t : list)
+        {
+            for (auto* prm : p->getParameters())
+                prm->setValueNotifyingHost (prm->getDefaultValue());
+            if (t.well.getText() == t.want)         // (what is typed has to change something)
+                hostSets (*p, pid::compRecovery, 0.0f);
+            fakeMs += 1000;
+            type (t.well, t.text);
+            checkText (String ("U4 ") + t.name + " typed '" + t.text + "'", t.well.getText(), t.want);
+        }
+        // the host's own text field: text without a number is the value it has now, not the default
+        const std::pair<String, float> now[] = { { pid::mix, 40.0f }, { pid::drive, 6.0f }, { pid::output, -3.0f }, { pid::compThresh, 3.0f },
+                                                 { pid::compRatio, 4.0f }, { pid::compRecovery, 1.0f }, { pid::compAttack, 0.0f }, { pid::limLevel, 2.0f } };
+        for (const auto& [id, plain] : now)
+        {
+            hostSets (*p, id, plain);
+            auto* prm = p->apvts.getParameter (id);
+            bool same = true;
+            for (const char* junk : { "", "dB", "-", "xyz" })
+                same = same && prm->getValueForText (junk) == prm->getValue();
+            check1 ("U4 the host asks what text without a number means for " + prm->getName (100) + ": what it is set to (" + prm->getCurrentValueAsText() + ")", same);
+        }
+        p->editorBeingDeleted (e.get());
+    }
+    return fails;
 }

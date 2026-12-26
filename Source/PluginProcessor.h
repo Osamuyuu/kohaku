@@ -47,14 +47,15 @@ public:
     //==============================================================================
     // Undo / Redo and the A / B slots (message thread), on every setting except Bypass. A step is taken when a
     // control starts being moved (a parameter gesture), and it belongs to that control (an A / B switch: to all of
-    // them). Automation played by the host has no gesture: it adds no step, and Undo / Redo leave alone what it moved.
+    // them; Copy: to the slot it overwrites). Automation played by the host has no gesture: it adds no step, and
+    // Undo / Redo leave alone what it moved.
     bool canUndo() const;
     bool canRedo() const;
     void undo();
     void redo();
     int getActiveSlot() const;
     void setActiveSlot (int slot);      // 0 = A, 1 = B; B starts as a copy of A the first time
-    void copyActiveSlotToOther();
+    void copyActiveSlotToOther();       // does nothing if both hold the same
     int getHistorySizeForTesting() const;
     /** Tests only: replaces the millisecond clock that tells one move of a control from the next (Undo) and
         running audio from stopped audio (reset() during the fade to Bypass). Set it before the processor is used. */
@@ -73,15 +74,17 @@ public:
     std::atomic<juce::uint32> blockCount { 0 };    // bumped after every block: the editor only moves its displays on new audio
 
 private:
-    /** One bit per entry of compareList: the parameters an undo step belongs to. */
+    /** What an undo step belongs to: one bit per entry of compareList, and one for what the other slot holds (Copy). */
     using Mask = juce::uint32;
-    static constexpr Mask kAllParameters = ~(Mask) 0;
+    static constexpr Mask kOtherSlot = (Mask) 1 << 31;
+    static constexpr Mask kAllParameters = ~kOtherSlot;
 
     struct Snapshot
     {
         std::vector<float> values;   // normalised, in the order of compareList
+        std::vector<float> other;    // what the slot that is not active holds (empty = not used yet)
         int slot = 0;
-        /** Another slot, or another value of a parameter in the mask. */
+        /** Another slot, or another value of something in the mask. */
         bool differsFrom (const Snapshot&, Mask) const noexcept;
     };
     struct Step
@@ -110,7 +113,7 @@ private:
     juce::CriticalSection compareLock;                        // the host may save the state from another thread
     std::vector<Step> undoStack, redoStack;
     Snapshot lastApplied;                                     // what the last Undo / Redo left: Redo only while it holds
-    Mask touched = 0;                                         // ... in the parameters moved in the plug-in since
+    Mask touched = 0;                                         // ... in what was changed in the plug-in since
     std::vector<float> slotValues[2];                         // empty = not used yet
     int activeSlot = 0;
     bool applying = false;
