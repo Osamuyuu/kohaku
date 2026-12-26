@@ -1,18 +1,37 @@
 # Kohaku — diode bridge compressor / limiter with transformer and class A colour (VST3 / AU)
 
-![Kohaku](docs/screenshot.png)
-![Kohaku, Dark theme](docs/screenshot_dark.png)
+큰 소리를 눌러 크기를 고르게 만들고, 콘솔 장비처럼 따뜻한 색을 입히는 컴프레서입니다.
 
-**Kohaku** (琥珀, amber) is a feedback compressor and limiter built around a diode bridge gain cell, with an
-input transformer in front of it and an output transformer behind a class A line amplifier. The bridge adds
-mostly 3rd harmonic, more the harder it compresses and the louder the signal; the transformers saturate at the
-low end, more at higher levels and lower frequencies; the class A stage adds mostly 2nd harmonic. DRIVE sets how
-hard the transformers and the amplifier are pushed, SAT switches all of the harmonics off. Kohaku takes after
-vintage console compressors of this kind; Kohaku is not a copy of any of them.
+![Kohaku, Simple](docs/screenshot_simple.png)
 
-- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
-- Built with [JUCE](https://juce.com) 9 · 4x oversampling at 44.1 / 48 kHz, latency 60 samples (host-compensated) ·
-  mono and stereo · 32- and 64-bit processing
+## 한눈에 보기
+
+| 컨트롤 | 하는 일 | 언제 만지나 |
+|---|---|---|
+| **THRESHOLD** | 이 크기를 넘는 소리를 누름. 낮출수록 많이 누름 | 맨 먼저 |
+| **RATIO** | 누르는 세기 | 더 단단히 잡고 싶으면 올림 |
+| **GAIN** | 눌려서 작아진 만큼 다시 올림 | THRESHOLD를 정한 다음 |
+| **DRIVE** | 트랜스와 증폭단을 세게 밀어 색(배음)을 입힘. 크기는 그대로 | 소리가 얇거나 밋밋할 때. 탁해지면 내림 |
+| **MIX** | 압축 전 소리와 섞음. 100 %면 압축한 소리만 | 너무 눌린 느낌일 때 내림 |
+| **OUTPUT** | 마지막에 나가는 크기 | OVER가 켜지면 내림 |
+| **IN** | 레버를 내리면 원음 그대로 나감 (바이패스) | 처리 전과 비교할 때 |
+| **OVER** 램프 | 나가는 소리가 0 dBFS에 닿으면 켜짐 | |
+| **GAIN REDUCTION** 미터 | 지금 몇 dB 누르고 있는지 | |
+| **OUTPUT LEVEL** 미터 | 지금 나가는 크기. 0 VU = −18 dBFS | |
+
+## 이렇게 쓰세요
+
+1. **THRESHOLD**를 낮춥니다. 큰 소리에서 GAIN REDUCTION 바늘이 3~6 dB쯤 가면 무난합니다. 더 단단히 잡으려면 RATIO를 올립니다.
+2. 바늘이 가리킨 만큼 **GAIN**을 올립니다. IN 레버를 내렸다 올렸다 하면서 원음과 비교합니다.
+3. **DRIVE**로 색을 입히고, OVER가 켜지면 **OUTPUT**을 내립니다.
+
+창은 위 그림의 **Simple** 화면으로 열립니다. 톱니 왼쪽의 `Simple | Full`에서 **Full**을 누르면 나머지 기능(ATTACK, RECOVERY,
+LIMIT, LINK, SAT, A / B 비교)까지 전부 나옵니다. 화면만 바뀌고 소리와 설정은 그대로이며, 고른 화면은 컴퓨터마다 기억합니다.
+Full에서 바꾼 설정이 지금 소리에 영향을 주고 있으면 `Full (3)`처럼 개수가 붙고, 마우스를 올리면 무엇인지 아래 줄에 나옵니다.
+
+톱니에서 Dark 테마와 화면 배율(75~200 %)을 고를 수 있습니다.
+
+![Kohaku, Simple, Dark theme](docs/screenshot_simple_dark.png)
 
 ## 다운로드 / Download
 
@@ -37,10 +56,27 @@ rm -rf ~/Library/Audio/Plug-Ins/VST3/Kohaku.vst3 ~/Library/Audio/Plug-Ins/Compon
 (`C:\Program Files\Common Files\VST3`). 제거는 `제거.bat`. Close the DAW first: a plug-in file that is in use cannot
 be replaced, and the installer says so.
 
+## Full view
+
+![Kohaku, Full](docs/screenshot.png)
+![Kohaku, Full, Dark theme](docs/screenshot_dark.png)
+
+**Kohaku** (琥珀, amber) is a feedback compressor and limiter built around a diode bridge gain cell, with an
+input transformer in front of it and an output transformer behind a class A line amplifier. The bridge adds
+mostly 3rd harmonic, more the harder it compresses and the louder the signal; the transformers saturate at the
+low end, more at higher levels and lower frequencies; the class A stage adds mostly 2nd harmonic. DRIVE sets how
+hard the transformers and the amplifier are pushed, SAT switches all of the harmonics off. Kohaku takes after
+vintage console compressors of this kind; Kohaku is not a copy of any of them.
+
+- Windows: VST3 · macOS: VST3 + AU (Apple Silicon / Intel universal, macOS 10.15+)
+- Built with [JUCE](https://juce.com) 9 · 4x oversampling at 44.1 / 48 kHz, latency 60 samples (host-compensated) ·
+  mono and stereo · 32- and 64-bit processing
+
 ## 기능 / Features
 
 | | |
 |---|---|
+| Simple / Full | two views in a window of the same size, from the switch next to the gear; remembered per computer, no parameter, nothing in the session. Simple (what a new installation opens in): both meters, DRIVE, THRESHOLD, RATIO, GAIN, MIX, OUTPUT, IN and OVER, enlarged. Full: everything below. `Full (3)` on the switch: three settings that only Full shows are changed and have an effect now; its hint lists them |
 | COMPRESS IN | compressor on / off (on). Off, the transformers and the amplifier still colour the sound |
 | THRESHOLD | −42 … −12 dBFS in 2 dB steps (−18 dBFS) |
 | RATIO | 1.5:1, 2:1, 3:1, 4:1, 6:1 (2:1); a soft knee: the ratio is reached 5 dB over the threshold |
@@ -138,12 +174,35 @@ response, class A and transformer harmonics against level, frequency and DRIVE, 
 infrasonic content, denormals, intermodulation; latency, bypass, MIX, state, 64-bit, mono, tail, parameter texts,
 the editor, speed. `tools/KohakuDspCheck` checks the signal processing on its own (the bridge solver against
 bisection, the bridge's harmonics against the formula, the transformer's integration, the class A curve).
-`tools/KohakuUiShot` opens the real editor without a window and checks sizes, lettering (nothing squeezed,
-overlapping or cut off, also with a 12 % wider font), the knobs, levers, lamps, meters, hints, themes and scales,
-Undo / Redo, A / B and the host's reset(). CI runs all of it on macOS (VST3 and AU, plus `auval`) and Windows
-(VST3), and the name check (`tests/name_check.sh`) on every file and commit message. Through the Audio Unit the
-64-bit renders run in 32-bit (JUCE 9.0.6's Audio Unit hosting, which `KohakuHost` uses, has no 64-bit
-processing: read in its sources).
+`tools/KohakuUiShot` opens the real editor without a window and checks both views: sizes, lettering (nothing squeezed,
+overlapping or cut off, also with a 12 % wider font), the size of every text and its contrast against what is behind it,
+the knobs, levers, lamps, meters, hints, the view switch, themes and scales, Undo / Redo, A / B and the host's
+reset(). CI runs all of it on macOS (VST3 and AU, plus `auval`) and Windows (VST3), and the name check
+(`tests/name_check.sh`) on every file and commit message. Through the Audio Unit the 64-bit renders run in 32-bit
+(JUCE 9.0.6's Audio Unit hosting, which `KohakuHost` uses, has no 64-bit processing: read in its sources).
+
+## Changes in 1.1.0
+
+New: the Simple view and the `Simple | Full` switch (see the top of this page). An update opens in Simple the first time;
+one click on Full brings back the panel as it was, and that choice stays.
+
+Easier to read, in both views and both themes, at 100 % UI scale (sizes as a text program names them):
+
+- Names 14 px and values 15 px in Full, 18 px in Simple; the numbers on the scales 13 and 15 px, the hint bar 15 px. In
+  1.0.2 all of it was 11.3 to 12.8 px.
+- Contrast of every text against what is really behind it, measured in the window: at least 4.8:1 (3.8:1 before),
+  switched-off buttons and values at least 3.5:1 (2.4:1 before).
+- The meters' names stand on a dark band under the face: the needle used to pass over them. The needles are thicker, the
+  red of the scale is deeper.
+- The position a stepped knob stands at has a larger dot with a ring, the chosen side of ATTACK is underlined, a chosen
+  button has an outline.
+
+Fixed:
+
+- A settings file that was damaged, or being written, at the moment an open window looked at it threw that window back to
+  Sakura at 100 %. The window now stays as it is and reads the file again later.
+
+The sound and the parameters are those of 1.0.2; sessions open as before.
 
 ## Changes in 1.0.2
 
