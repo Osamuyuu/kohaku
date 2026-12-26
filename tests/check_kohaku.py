@@ -22,6 +22,7 @@ from scipy.signal import butter, hilbert, sosfilt, sosfiltfilt
 
 HOST, PLUGIN, WORK = (os.path.abspath(a) for a in sys.argv[1:4])
 os.makedirs(WORK, exist_ok=True)
+sys.stdout.reconfigure(errors="backslashreplace")      # (K8 names texts that a system's code page may not have)
 
 # An Audio Unit differs from the VST3 in ways that are the format's, not the plug-in's: JUCE's Audio Unit hosting
 # has no 64-bit processing (those renders use 32-bit there, the VST3 run covers 64-bit) and an Audio Unit lists its
