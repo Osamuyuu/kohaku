@@ -246,7 +246,7 @@ int getFaceplateDrawCount() noexcept { return drawCount; }
 void recordText (const juce::String& text, juce::Rectangle<float> box, const juce::Font& font, juce::Justification just,
                  const juce::String& group)
 {
-    const float w = textWidth (font, text), scale = unit.getScaleFactor();
+    const float w = textWidth (font, text), scale = unit.mat00;   // (a unit is enlarged and moved, never turned)
     // ink height: about the cap height plus a little of the descent (the box check uses the font's full height)
     engraveLog().push_back ({ text, box.transformedBy (unit),
                               inkRect (box, w, font.getAscent() * 0.78f + font.getDescent() * 0.3f, just).transformedBy (unit), w * scale,

@@ -478,9 +478,9 @@ juce::String MainView::hintFor (juce::Component* c) const
                 for (int k : { (int) kThreshKnob, (int) kRatioKnob, (int) kGainKnob })
                     if (x == stepped[k] || x == wells[k])
                         return compressOffHint (steppedSpec (k).caption);
-            if (! levers[kSatLever]->isUp() && (x == continuous[kDriveKnob] || x == wells[kNumStepKnobs + kDriveKnob]))
+            if (! levers[kSatLever]->isUp() && (x == continuous[kDriveKnob] || x == wells[(int) kNumStepKnobs + (int) kDriveKnob]))
                 return ko (u8"DRIVE — SAT가 꺼져 있어 지금은 색이 입혀지지 않습니다. Full에서 SAT를 올리면 켜집니다");
-            if (! levers[kCompInLever]->isUp() && ! levers[kLimInLever]->isUp() && (x == continuous[kMixKnob] || x == wells[kNumStepKnobs + kMixKnob]))
+            if (! levers[kCompInLever]->isUp() && ! levers[kLimInLever]->isUp() && (x == continuous[kMixKnob] || x == wells[(int) kNumStepKnobs + (int) kMixKnob]))
                 return ko (u8"MIX — COMPRESS와 LIMIT이 모두 꺼져 있어 지금은 섞을 소리가 없습니다");
         }
         if (x == &grMeter)

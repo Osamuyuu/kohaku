@@ -2414,7 +2414,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (int i = 0; i < 40; ++i)
             tickView (50.0);
         checkText ("U21 ... until 1.5 s after the last peak", view->words[kOverWords]->getText(), ko (u8"0 dBFS에 닿으면 켜짐"));
-        const float knobScale = placeStepped (kThreshKnob, ViewId::Simple).getScaleFactor(), meterScale = placeMeter (true, ViewId::Simple).getScaleFactor();
+        const float knobScale = placeStepped (kThreshKnob, ViewId::Simple).mat00, meterScale = placeMeter (true, ViewId::Simple).mat00;
         check1 ("U21 enlarged: knobs " + String (knobScale, 2) + " x, meters " + String (meterScale, 2) + " x", knobScale >= 1.15f && knobScale <= 1.5f && meterScale >= 1.5f);
         // what is not in Simple cannot be reached there
         int hiddenShown = 0;

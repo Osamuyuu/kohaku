@@ -86,7 +86,7 @@ public:
         if (ink.isEmpty())
             return;
         ink = ink.transformedBy (t);
-        const float scale = state.toImage.getScaleFactor();
+        const float scale = state.toImage.mat00;   // (no text is turned)
         d.cut = ! getClipBounds().toFloat().expanded (0.75f / scale).contains (ink);
         d.ink = ink.transformedBy (state.toImage);
         d.height = font.getHeight() * scale;
