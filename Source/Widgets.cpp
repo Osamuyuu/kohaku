@@ -418,8 +418,8 @@ void ValueWell::refresh()
 void ValueWell::setTextHeight (float h)
 {
     setFont (uiFont (h, true));
-    if (auto* editor = getCurrentTextEditor())
-        editor->applyFontToAllText (getFont());
+    if (auto* open = getCurrentTextEditor())
+        open->applyFontToAllText (getFont());
 }
 
 void ValueWell::applyThemeColours()
