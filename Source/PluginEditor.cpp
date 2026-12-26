@@ -42,7 +42,14 @@ namespace
     juce::String gainOffHint() { return ko (u8"GAIN — COMPRESS가 꺼져 있어 지금은 걸리지 않습니다 (하드웨어와 같은 방식)"); }
     juce::String linkMonoHint() { return ko (u8"LINK — 모노 트랙에서는 쓰이지 않습니다"); }
 
+    juce::String compressOffHint (const juce::String& name)
+    {
+        return name + ko (u8" — COMPRESS가 꺼져 있어 지금은 걸리지 않습니다. Full에서 COMPRESS의 IN을 올리면 켜집니다");
+    }
+
     juce::Rectangle<int> box (juce::Rectangle<float> r) { return r.toNearestInt(); }
+
+    bool isAtDefault (const juce::RangedAudioParameter* p) { return std::abs (p->getValue() - p->getDefaultValue()) < 1.0e-6f; }
 }
 
 //==============================================================================
@@ -58,14 +65,19 @@ MainView::MainView (KohakuAudioProcessor& p) : proc (p)
         wells.add (new ValueWell (p.apvts, continuousSpec (k).paramID));
     for (int k = 0; k < kNumLevers; ++k)
         levers.add (new Lever (p.apvts, k));
+    for (auto* c : std::initializer_list<juce::Component*> { continuous[kDriveKnob], stepped[kThreshKnob], stepped[kRatioKnob], stepped[kGainKnob],
+                                                              continuous[kMixKnob], continuous[kOutputKnob], levers[kBypassLever], &overLamp,
+                                                              stepped[kRatioKnob] })
+        words.add (new Words (*c));
 
     for (auto* c : stepped)       addAndMakeVisible (c);
     for (auto* c : continuous)    addAndMakeVisible (c);
     for (auto* c : wells)         addAndMakeVisible (c);
     for (auto* c : levers)        addAndMakeVisible (c);
+    for (auto* c : words)         addChildComponent (c);
     for (auto* c : std::initializer_list<juce::Component*> { &compLamp, &limLamp, &heatLamp, &overLamp, &grMeter, &vuMeter,
-                                                              &aButton, &bButton, &copyButton, &undoButton, &redoButton, &gearButton,
-                                                              &hintLabel, &versionLabel })
+                                                              &aButton, &bButton, &copyButton, &undoButton, &redoButton,
+                                                              &simpleButton, &fullButton, &gearButton, &hintLabel, &versionLabel })
         addAndMakeVisible (c);
 
     // every edit that ends updates Undo / Redo at once (no waiting for the timer)
@@ -82,6 +94,10 @@ MainView::MainView (KohakuAudioProcessor& p) : proc (p)
     copyButton.onClick = [this] { proc.copyActiveSlotToOther(); refreshButtons(); };
     undoButton.onClick = [this] { proc.undo(); refreshButtons(); };
     redoButton.onClick = [this] { proc.redo(); refreshButtons(); };
+    simpleButton.onClick = [this] { if (theme->getView() != ViewId::Simple) theme->setView (ViewId::Simple); };
+    fullButton.onClick = [this] { if (theme->getView() != ViewId::Full) theme->setView (ViewId::Full); };
+    simpleButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    fullButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
     gearButton.onClick = [this]
     {
         juce::Component::SafePointer<MainView> safe (this);
@@ -90,7 +106,7 @@ MainView::MainView (KohakuAudioProcessor& p) : proc (p)
     };
 
     // no button keeps the keyboard after a click: Enter would press it again instead of reaching the host
-    for (auto* b : std::initializer_list<juce::Button*> { &aButton, &bButton, &copyButton, &undoButton, &redoButton, &gearButton })
+    for (auto* b : std::initializer_list<juce::Button*> { &aButton, &bButton, &copyButton, &undoButton, &redoButton, &simpleButton, &fullButton, &gearButton })
         b->setWantsKeyboardFocus (false);
 
     for (auto* l : { &hintLabel, &versionLabel })
@@ -151,15 +167,16 @@ MainView::MainView (KohakuAudioProcessor& p) : proc (p)
     setHint (bButton, ko (u8"A / B — 두 설정을 오가며 비교합니다. B는 처음 누를 때 A를 복사해 시작합니다"));
     setHint (undoButton, ko (u8"Undo — 방금 바꾼 것을 되돌립니다"));
     setHint (redoButton, ko (u8"Redo — 되돌린 것을 다시 적용합니다"));
+    setHint (simpleButton, ko (u8"Simple — 자주 쓰는 노브 여섯 개와 미터만 크게 봅니다. 소리와 설정은 그대로입니다"));
     setHint (gearButton, ko (u8"설정(톱니) — 테마 Sakura / Dark, 화면 배율 ") + num (kScales[0] * 100.0) + " ~ "
                               + num (kScales[std::size (kScales) - 1] * 100.0) + " %");
 
     setSize (geo::kWidth, geo::kHeight);
-    layout();
 
     theme->addChangeListener (this);
     lastScale = theme->getScale();
     applyTheme();
+    applyView();
     refreshButtons();
     hintLabel.setText (defaultHint(), juce::dontSendNotification);
     // what happened while no window was open is not shown as happening now
@@ -176,23 +193,30 @@ MainView::~MainView()
     theme->removeChangeListener (this);
 }
 
+// Every part keeps its bounds from the full panel; Simple moves and enlarges it with a transform, so that what a
+// click, a drag or a number means is the same in both views. The wells are plain boxes and are placed directly.
 void MainView::layout()
 {
-    const auto& sizes = lettering (ViewId::Full);
+    const auto& sizes = lettering (view);
     for (int k = 0; k < kNumStepKnobs; ++k)
     {
         stepped[k]->setBounds (SteppedKnob::boundsFor (k));
-        wells[k]->setBounds (steppedWellBox (k, ViewId::Full));
+        stepped[k]->setTransform (placeStepped (k, view));
+        wells[k]->setBounds (steppedWellBox (k, view));
     }
     for (int k = 0; k < kNumContKnobs; ++k)
     {
         continuous[k]->setBounds (ContinuousKnob::boundsFor (k));
-        wells[kNumStepKnobs + k]->setBounds (continuousWellBox (k, ViewId::Full));
+        continuous[k]->setTransform (placeContinuous (k, view));
+        wells[kNumStepKnobs + k]->setBounds (continuousWellBox (k, view));
     }
     for (auto* w : wells)
         w->setTextHeight (sizes.value);
     for (int k = 0; k < kNumLevers; ++k)
         levers[k]->setBounds (Lever::boundsFor (k));
+    levers[kBypassLever]->setTransform (placeMasterLever (view));
+    for (int k = 0; k < kNumWords; ++k)
+        words[k]->setBounds (wordsBox (k));
 
     auto lampBox = [] (float x, float y, float r)
     {
@@ -203,13 +227,16 @@ void MainView::layout()
     limLamp.setBounds (lampBox (geo::kLimLampX, geo::kSectionLampY, geo::kSectionLampR));
     heatLamp.setBounds (lampBox (geo::kHeatLampX, geo::kLampY, geo::kLampR));
     overLamp.setBounds (lampBox (geo::kOverLampX, geo::kLampY, geo::kLampR));
+    overLamp.setTransform (placeOverLamp (view));
     for (auto* m : { &grMeter, &vuMeter })
     {
         m->setBounds (box (meterFace (m->isGainReduction())));
-        m->setLegendHeight (sizes.meterNumber);
+        m->setTransform (placeMeter (m->isGainReduction(), view));
+        m->setLegendHeight (sizes.meterNumber / (view == ViewId::Simple ? geo::kSimpleMeterScale : 1.0f));
     }
 
-    // buttons, right to left: gear | Redo | Undo | Copy to B / A | B | A, each as wide as its text needs
+    // buttons, right to left: gear | Simple | Full | Redo | Undo | Copy to B / A | B | A, each as wide as its text
+    // needs. The switch stays where it is in both views, however many settings it counts
     const auto f = uiFont (kButtonFont, true);
     auto widthFor = [&] (const juce::String& t) { return std::ceil (textWidth (f, t)) + 26.0f; };
     float x = geo::kButtonsRight - geo::kButtonH;
@@ -220,15 +247,55 @@ void MainView::layout()
         x -= gap + w;
         b.setBounds (box ({ x, y, w, h }));
     };
-    place (redoButton, widthFor ("Redo"), 12.0f);
+    place (fullButton, widthFor ("Full (8)"), 10.0f);
+    place (simpleButton, widthFor ("Simple"), 0.0f);
+    place (redoButton, widthFor ("Redo"), 16.0f);
     place (undoButton, widthFor ("Undo"), 6.0f);
-    place (copyButton, juce::jmax (widthFor ("Copy to B"), widthFor ("Copy to A")), 18.0f);
+    place (copyButton, juce::jmax (widthFor ("Copy to B"), widthFor ("Copy to A")), 16.0f);
     place (bButton, widthFor ("B") + 8.0f, 6.0f);
     place (aButton, widthFor ("A") + 8.0f, 6.0f);
 
     const float barH = (float) geo::kHeight - geo::kHintTop, versionX = (float) geo::kWidth - geo::kVersionW - 16.0f;
-    hintLabel.setBounds (box ({ 16.0f, geo::kHintTop, versionX - 28.0f, barH }));
+    hintBox = box ({ 16.0f, geo::kHintTop, versionX - 28.0f, barH });
+    wideHintBox = box ({ 16.0f, geo::kHintTop, (float) geo::kWidth - 32.0f, barH });
+    hintLabel.setBounds (hintBox);
     versionLabel.setBounds (box ({ versionX, geo::kHintTop, geo::kVersionW, barH }));
+}
+
+void MainView::applyView()
+{
+    view = theme->getView();
+    const bool full = view == ViewId::Full;
+    for (int k = 0; k < kNumStepKnobs; ++k)
+    {
+        const bool shown = isSteppedShown (k, view);
+        if (! shown && wells[k]->isBeingEdited())
+            wells[k]->hideEditor (true);        // half a number is not a value: like Esc
+        stepped[k]->setVisible (shown);
+        wells[k]->setVisible (shown);
+    }
+    for (int k = 0; k < kNumLevers; ++k)
+        levers[k]->setVisible (isLeverShown (k, view));
+    for (auto* c : std::initializer_list<juce::Component*> { &compLamp, &limLamp, &heatLamp, &aButton, &bButton, &copyButton })
+        c->setVisible (full);
+    simpleButton.setToggleState (! full, juce::dontSendNotification);
+    fullButton.setToggleState (full, juce::dontSendNotification);
+    layout();
+    refreshStates();
+    refreshHidden();
+    updateHint();
+    repaint();
+}
+
+bool MainView::isAnyKnobHeld() const
+{
+    for (auto* k : stepped)
+        if (k->isHeld())
+            return true;
+    for (auto* k : continuous)
+        if (k->isHeld())
+            return true;
+    return false;
 }
 
 void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -237,6 +304,8 @@ void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
     if (onScaleChanged && theme->getScale() != lastScale)
         onScaleChanged (theme->getScale());
     lastScale = theme->getScale();
+    if (theme->getView() != view && ! isAnyKnobHeld())      // (a knob in the hand stays where it is: see tick)
+        applyView();
 }
 
 void MainView::applyTheme()
@@ -267,6 +336,101 @@ void MainView::refreshButtons()
 }
 
 //==============================================================================
+juce::StringArray MainView::hiddenSettings() const
+{
+    juce::StringArray list;
+    auto param = [this] (const juce::String& id) { return proc.apvts.getParameter (id); };
+    auto on = [&] (const juce::String& id) { return param (id)->getValue() > 0.5f; };
+    if (on (pid::bypass))
+        return list;                    // the sound goes past all of it
+    const bool comp = on (pid::compIn), limit = on (pid::limIn);
+    auto value = [&] (const juce::String& id, const char* name)
+    {
+        if (! isAtDefault (param (id)))
+            list.add (juce::String (name) + " " + param (id)->getCurrentValueAsText());
+    };
+    if (param (pid::mix)->getValue() > 0.0f)        // at MIX 0 % nothing of the two sections is in the sound
+    {
+        if (comp)
+        {
+            value (pid::compAttack, "ATTACK");
+            value (pid::compRecovery, "RECOVERY");
+        }
+        else
+        {
+            list.add (ko (u8"COMPRESS 끔"));
+        }
+        if (limit)
+        {
+            list.add (ko (u8"LIMIT 켬"));
+            value (pid::limLevel, "LEVEL");
+            value (pid::limAttack, "LIMIT ATTACK");
+            value (pid::limRecovery, "LIMIT RECOVERY");
+        }
+        if ((comp || limit) && ! on (pid::link) && ! proc.isMonoLayout())
+            list.add (ko (u8"LINK 끔"));
+    }
+    if (! on (pid::sat))
+        list.add (ko (u8"SAT 끔"));
+    return list;
+}
+
+void MainView::refreshHidden()
+{
+    const auto now = view == ViewId::Simple ? hiddenSettings() : juce::StringArray();
+    const juce::String count = now.isEmpty() ? juce::String ("Full") : "Full (" + juce::String (now.size()) + ")";
+    if (now != hidden || fullButton.getButtonText() != count || ! fullButton.getProperties().contains ("hint"))
+    {
+        hidden = now;
+        fullButton.getProperties().set ("lit", ! now.isEmpty());
+        fullButton.setButtonText (count);
+        setHint (fullButton, now.isEmpty() ? ko (u8"Full — 모든 기능을 봅니다 (ATTACK, RECOVERY, LIMIT, LINK, SAT, A/B 비교). 소리와 설정은 그대로입니다")
+                                           : ko (u8"Full에서 바꾼 설정 ") + juce::String (now.size()) + ko (u8"개: ") + now.joinIntoString (", "));
+        redraw (fullButton);
+    }
+}
+
+// A control that does nothing just now is greyed, and in Simple its words say why. It still works.
+void MainView::refreshStates()
+{
+    const bool simple = view == ViewId::Simple;
+    const bool in = levers[kBypassLever]->isUp(), comp = levers[kCompInLever]->isUp(), limit = levers[kLimInLever]->isUp(), sat = levers[kSatLever]->isUp();
+    auto grey = [] (juce::Component& c, bool active)
+    {
+        const float a = active ? 1.0f : kGreyed;
+        if (std::abs (c.getAlpha() - a) > 0.01f)
+            c.setAlpha (a);
+    };
+    levers[kLinkLever]->setInactive (proc.isMonoLayout());
+    for (int k : { (int) kThreshKnob, (int) kRatioKnob, (int) kGainKnob })
+    {
+        const bool active = simple ? in && comp : k != kGainKnob || comp;
+        grey (*stepped[k], active);
+        grey (*wells[k], active || ! simple);
+    }
+    const bool active[kNumContKnobs] { in && sat, in && (comp || limit), in };
+    for (int k = 0; k < kNumContKnobs; ++k)
+    {
+        grey (*continuous[k], active[k] || ! simple);
+        grey (continuousWell (k), active[k] || ! simple);
+    }
+
+    static const juce::String usual[kNumWords] = {
+        ko (u8"소리에 색 입히기"), ko (u8"낮출수록 많이 누름"), ko (u8"누르는 세기"), ko (u8"줄어든 만큼 올리기"),
+        ko (u8"압축 전 소리와 섞기"), ko (u8"나가는 크기"), ko (u8"끄면 원음 그대로"), ko (u8"0 dBFS에 닿으면 켜짐"),
+        ko (u8"COMPRESS가 꺼져 있음 — Full에서 켭니다") };
+    for (int k = 0; k < kNumWords; ++k)
+    {
+        const bool ofCompress = k == kThreshWords || k == kRatioWords || k == kGainWords;
+        words[k]->setVisible (simple && (k == kCompOffWords ? ! comp : ! ofCompress || comp));
+        words[k]->setText (k == kDriveWords && ! sat               ? ko (u8"SAT이 꺼져 있음")
+                           : k == kMixWords && ! comp && ! limit   ? ko (u8"압축이 꺼져 있음")
+                           : k == kInWords && ! in                 ? ko (u8"지금 꺼짐 — 원음 그대로")
+                                                                   : usual[k]);
+    }
+}
+
+//==============================================================================
 juce::PopupMenu MainView::createSettingsMenu()
 {
     const auto cur = currentTheme();
@@ -293,9 +457,10 @@ void MainView::settingsMenuChosen (int r)
         theme->setScale (kScales[r - kMenuScaleBase]);
 }
 
-juce::String MainView::defaultHint()
+juce::String MainView::defaultHint() const
 {
-    return ko (u8"컨트롤 위에 마우스를 올리면 설명이 여기에 나옵니다");
+    return view == ViewId::Full ? ko (u8"컨트롤 위에 마우스를 올리면 설명이 여기에 나옵니다")
+                                : ko (u8"KOHAKU — 큰 소리를 눌러 고르게 만들고 따뜻한 색을 입히는 컴프레서입니다. THRESHOLD부터 낮춰 보세요");
 }
 
 juce::String MainView::hintFor (juce::Component* c) const
@@ -305,8 +470,22 @@ juce::String MainView::hintFor (juce::Component* c) const
    #else
     const bool mac = false;
    #endif
+    const bool simple = view == ViewId::Simple;
     for (auto* x = c; x != nullptr && x != this; x = x->getParentComponent())
     {
+        if (auto* w = dynamic_cast<Words*> (x))      // the words under a control stand for it
+            x = &w->getControl();
+        if (simple)
+        {
+            if (! levers[kCompInLever]->isUp())
+                for (int k : { (int) kThreshKnob, (int) kRatioKnob, (int) kGainKnob })
+                    if (x == stepped[k] || x == wells[k])
+                        return compressOffHint (steppedSpec (k).caption);
+            if (! levers[kSatLever]->isUp() && (x == continuous[kDriveKnob] || x == wells[kNumStepKnobs + kDriveKnob]))
+                return ko (u8"DRIVE — SAT이 꺼져 있어 지금은 색이 입혀지지 않습니다. Full에서 SAT을 올리면 켜집니다");
+            if (! levers[kCompInLever]->isUp() && ! levers[kLimInLever]->isUp() && (x == continuous[kMixKnob] || x == wells[kNumStepKnobs + kMixKnob]))
+                return ko (u8"MIX — COMPRESS와 LIMIT이 모두 꺼져 있어 지금은 섞을 소리가 없습니다");
+        }
         if (x == &grMeter)
         {
             auto t = ko (u8"GR — 지금 줄어든 양: ");
@@ -341,7 +520,18 @@ juce::String MainView::hintFor (juce::Component* c) const
 void MainView::updateHint()
 {
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-    hintLabel.setText (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr), juce::dontSendNotification);
+    showHint (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr));
+}
+
+void MainView::showHint (const juce::String& text)
+{
+    if (text == hintLabel.getText())
+        return;
+    // the longest list of settings takes the version's place too
+    const bool wide = textWidth (hintLabel.getFont(), text) > (float) hintBox.getWidth();
+    versionLabel.setVisible (! wide);
+    hintLabel.setBounds (wide ? wideHintBox : hintBox);
+    hintLabel.setText (text, juce::dontSendNotification);
 }
 
 void MainView::timerCallback()
@@ -404,9 +594,10 @@ void MainView::tick (double now)
     for (auto* k : stepped)
         k->tick (dt);
 
-    levers[kLinkLever]->setInactive (mono);
-    stepped[kGainKnob]->setAlpha (levers[kCompInLever]->isUp() ? 1.0f : kGreyed);
-
+    if (view != theme->getView() && ! isAnyKnobHeld())      // switched elsewhere while a knob was held here
+        applyView();
+    refreshStates();
+    refreshHidden();
     for (auto* w : wells)
         w->refreshIfStale();
     refreshButtons();
@@ -420,16 +611,17 @@ void MainView::tick (double now)
 
 void MainView::paint (juce::Graphics& g)
 {
-    // the panel is drawn once, at the pixel size it is shown in, and again only when the theme or the scale changes
+    // the panel is drawn once, at the pixel size it is shown in, and again only when the theme, the scale or the view changes
     const float scale = juce::jmax (0.25f, g.getInternalContext().getPhysicalPixelScaleFactor());
-    if (plate.isNull() || std::abs (scale - plateScale) > 1.0e-4f || plateTheme != currentTheme())
+    if (plate.isNull() || std::abs (scale - plateScale) > 1.0e-4f || plateTheme != currentTheme() || plateView != view)
     {
         plateScale = scale;
         plateTheme = currentTheme();
+        plateView = view;
         plate = juce::Image (juce::Image::RGB, juce::roundToInt ((float) geo::kWidth * scale), juce::roundToInt ((float) geo::kHeight * scale), false);
         juce::Graphics pg (plate);
         pg.addTransform (juce::AffineTransform::scale (scale));
-        drawFaceplate (pg, pal(), ViewId::Full);
+        drawFaceplate (pg, pal(), view);
     }
     g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
     g.drawImage (plate, getLocalBounds().toFloat());

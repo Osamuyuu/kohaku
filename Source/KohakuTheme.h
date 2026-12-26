@@ -34,6 +34,7 @@ struct Palette
 
 const Palette& paletteFor (ThemeId) noexcept;
 const char* themeName (ThemeId) noexcept;
+const char* viewName (ViewId) noexcept;
 
 /** The theme in effect for every Kohaku editor in this process (message thread). */
 ThemeId currentTheme() noexcept;
@@ -42,8 +43,8 @@ const Palette& pal() noexcept;
 /** The UI scales offered in the settings menu. */
 constexpr float kScales[] = { 0.75f, 1.0f, 1.25f, 1.5f, 2.0f };
 
-/** The saved theme and UI scale, shared by all open editors through juce::SharedResourcePointer.
-    Sakura at 100 % unless something else was picked. Saved in %APPDATA%\Kohaku\Kohaku.settings
+/** The saved theme, UI scale and view, shared by all open editors through juce::SharedResourcePointer.
+    Sakura at 100 %, Simple, unless something else was picked. Saved in %APPDATA%\Kohaku\Kohaku.settings
     (macOS: ~/Library/Application Support/Kohaku/Kohaku.settings). */
 class ThemeManager : public juce::ChangeBroadcaster
 {
@@ -53,12 +54,15 @@ public:
     void setTheme (ThemeId);
     void setScale (float);                 // 0.75 .. 2
     float getScale() const noexcept { return scale; }
-    /** Picks up a theme or scale saved by another copy of the plug-in (cheap: looks at the file's time and size). A
-        file that cannot be read just now changes nothing; the next call tries again. */
+    void setView (ViewId);
+    ViewId getView() const noexcept { return view; }
+    /** Picks up a theme, scale or view saved by another copy of the plug-in (cheap: looks at the file's time and
+        size). A file that is there but cannot be read just now changes nothing; the next call tries again. */
     void syncWithFile();
 
     static ThemeId loadSaved();
     static float loadSavedScale();
+    static ViewId loadSavedView();
     static juce::File getSettingsFile();
     static void setSettingsFileForTesting (const juce::File&);   // keeps the user's real settings untouched
 
@@ -66,6 +70,7 @@ private:
     void save (const juce::String& key, const juce::var& value);
     void noteFile();
     float scale = 1.0f;
+    ViewId view = ViewId::Simple;
     juce::int64 fileTime = 0, fileSize = -1;
     JUCE_DECLARE_NON_COPYABLE (ThemeManager)
 };

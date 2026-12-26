@@ -850,6 +850,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             tickView (16.7);
         check ("U14 at rest (no audio): redraws of moving parts in 100 ticks", (float) (getRedrawCount() - before), 0.0f, 0.0f);
         check1 ("first open: Sakura theme", currentTheme() == ThemeId::Sakura);
+        check1 ("first open: the Simple view", view->getShownView() == ViewId::Simple);
         check1 ("first open: Undo and Redo greyed out", ! view->undoButton.isEnabled() && ! view->redoButton.isEnabled());
         checkText ("version in the hint bar", view->versionLabel.getText(), "Kohaku " JucePlugin_VersionString);
         // nothing in the window keeps the keyboard after a click (Enter would press a button instead of reaching the host)
@@ -858,10 +859,14 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             if (c->getWantsKeyboardFocus())
                 ++keep;
         check ("no button, knob, lever or well wants the keyboard focus", (float) keep, 0.0f, 0.0f);
-        checkText ("first open: default hint", view->hintLabel.getText(), MainView::defaultHint());
+        checkText ("first open: default hint", view->hintLabel.getText(), view->defaultHint());
     }
     for (auto* k : view->stepped)
         k->setAnimationForTesting (false);
+
+    // everything from here on is about the full panel
+    SharedResourcePointer<ThemeManager>()->setView (ViewId::Full);
+    tickView (16.7);
 
     // ================================================================ U2 / U2b lettering
     auto textChecks = [&] (const String& label)
@@ -870,13 +875,14 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         {
             Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
             Graphics g (img);
-            drawFaceplate (g, pal(), ViewId::Full);
+            drawFaceplate (g, pal(), view->getShownView());
         }
         const auto& texts = engraveLog();
         auto solids = solidsLog();
         for (auto* b : std::initializer_list<Component*> { &view->aButton, &view->bButton, &view->copyButton, &view->undoButton,
-                                                           &view->redoButton, &view->gearButton })
-            solids.push_back ({ b->getBounds().toFloat(), false, "button" });
+                                                           &view->redoButton, &view->simpleButton, &view->fullButton, &view->gearButton })
+            if (b->isVisible())
+                solids.push_back ({ b->getBounds().toFloat(), false, "button" });
         float worstFit = 1.0e9f, minFont = 1.0e9f;
         String worstText;
         for (const auto& t : texts)
@@ -938,7 +944,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         String worstWellText;
         for (auto t : { "-42 dBFS", "-17.5 dBFS", "1500 ms", "Auto 1", "Auto 2", "+20 dB", "+18.0 dB", "-12.0 dB", "100 %", "99.9 %", "1.5:1" })
         {
-            const float spare = (float) view->wellFor (kThreshKnob).getWidth() - 8.0f - textWidth (uiFont (lettering (ViewId::Full).value, true), t);
+            const float spare = (float) view->wellFor (kThreshKnob).getWidth() - 8.0f - textWidth (uiFont (lettering (view->getShownView()).value, true), t);
             if (spare < worstWell)
             {
                 worstWell = spare;
@@ -946,10 +952,10 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             }
         }
         check1 (label + " the longest values fit the wells (tightest '" + worstWellText + "' " + String (worstWell, 1) + " px to spare)", worstWell >= 0.0f);
-        for (auto* b : { &view->undoButton, &view->redoButton, &view->copyButton })
-            for (const auto& t : { b->getButtonText(), String ("Copy to A") })
+        for (auto* b : { &view->undoButton, &view->redoButton, &view->copyButton, &view->simpleButton, &view->fullButton })
+            for (const auto& t : { b->getButtonText(), String (b == &view->copyButton ? "Copy to A" : b == &view->fullButton ? "Full (8)" : "") })
             {
-                if (b != &view->copyButton && t == "Copy to A")
+                if (t.isEmpty())
                     continue;
                 const float need = textWidth (uiFont (kButtonFont, true), t);
                 check1 (label + " '" + t + "' fits its button (" + String (need, 1) + " of " + String (b->getWidth()) + " px)", need <= (float) b->getWidth() - 8.0f);
@@ -973,7 +979,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // drawn again at the normal width for the tests below
         Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
         Graphics g (img);
-        drawFaceplate (g, pal(), ViewId::Full);
+        drawFaceplate (g, pal(), view->getShownView());
     }
 
     // ================================================================ hints (U2: they fit; U13: they start with the name)
@@ -988,7 +994,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
                 walk (*ch);
         };
         walk (*view);
-        h.add (MainView::defaultHint());
+        h.add (view->defaultHint());
         h.add (ko (u8"GR — 지금 줄어든 양: L 13.2 dB · R 12.9 dB (LIMIT이 누르는 중)"));
         h.add (ko (u8"OUT — 출력 VU: -20 VU 아래 (0 VU = -18 dBFS = +4 dBu)"));
         h.add (ko (u8"OUT — 출력 VU: -14.5 VU (0 VU = -18 dBFS = +4 dBu)"));
