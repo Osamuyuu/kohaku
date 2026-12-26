@@ -2486,8 +2486,11 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         show (ViewId::Full);
         checkText ("U22 in Full itself: no number", view->fullButton.getButtonText(), "Full");
         show (ViewId::Simple);
-        // the longest list is read whole; in a wider font it takes the version's place, and in one much too wide it ends
-        // with how many more there are
+        // the longest list is read whole; in a wider font it takes the version's place, and in one too wide even for that
+        // it ends with how many more there are (which of these it is depends on the system's font: measured here)
+        const auto whole = ko (u8"Full에서 바꾼 설정 8개: ATTACK Fast, RECOVERY 1500 ms, LIMIT 켬, LEVEL -17.5 dBFS, LIMIT ATTACK Slow, "
+                               u8"LIMIT RECOVERY 100 ms, LINK 끔, SAT 끔");
+        const float bar = (float) (view->versionLabel.getRight() - view->hintLabel.getX());
         for (float stretch : { 1.0f, 1.12f, 1.4f })
         {
             setFontStretchForTesting (stretch);
@@ -2503,8 +2506,11 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             const int named = StringArray::fromTokens (list.fromFirstOccurrenceOf (": ", false, false), ",", {}).size();
             const int more = list.contains (ko (u8" 외 ")) ? list.fromLastOccurrenceOf (ko (u8" 외 "), false, false).getIntValue() : 0;
             check1 ("U22 all eight" + String (stretch > 1.0f ? ", font " + String (roundToInt ((stretch - 1.0f) * 100.0f)) + " % wider" : String()) + ": " + String (named) + " named, "
-                        + String (more) + " more; " + String (need, 0) + " of " + String (room, 0) + " px, the version " + (view->versionLabel.isVisible() ? "beside it" : "gives way"),
-                    need <= room && named + more == 8 && (stretch > 1.0f || more == 0) && (! view->versionLabel.isVisible() || view->hintLabel.getRight() < view->versionLabel.getX()));
+                        + String (more) + " more; " + String (roundToInt (need)) + " of " + String (roundToInt (room)) + " px, the version "
+                        + (view->versionLabel.isVisible() ? "beside it" : "gives way"),
+                    need <= room && named + more == 8
+                        && (textWidth (uiFont (kHintFont), whole) <= bar - 4.0f ? list == whole : more > 0)
+                        && (! view->versionLabel.isVisible() || view->hintLabel.getRight() < view->versionLabel.getX()));
         }
         setFontStretchForTesting (1.0f);
         view->hintLabel.setFont (uiFont (kHintFont));
