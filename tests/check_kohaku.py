@@ -562,7 +562,13 @@ k8 = render("k8_texts", sine(FS, 1000, 0.2, -20.0), FS, par(), ["--choices",
             "--text", "Comp Gain=+6 dB", "--text", "Comp Recovery=1500", "--text", "Drive=+1.5", "--text", "Drive=-0",
             "--text", "Comp Threshold=24", "--text", "Limit Level=10", "--text", "Comp Recovery=1.5 s", "--text", "Limit Recovery=0.2 sec",
             "--text", "Comp Recovery=0,4초", "--text", "Comp Recovery=1500 ms", "--text", "Comp Recovery=100 밀리초", "--text", "Comp Gain=6",
-            "--text", "Mix=37.5", "--text", "Mix=150", "--text", "Output=" + "−3,5", "--text", "Mix=abc"])
+            "--text", "Mix=37.5", "--text", "Mix=150", "--text", "Output=" + "−3,5", "--text", "Mix=abc",
+            # a comma or a space before three digits, the A key with the Korean input on, only the first number, full width, dashes
+            "--text", "Comp Recovery=1,500", "--text", "Comp Recovery=1,500 ms", "--text", "Comp Recovery=1 500", "--text", "Comp Recovery=0,400 s",
+            "--text", "Limit Recovery=1,000", "--text", "Mix=1,000", "--text", "Drive=0,500", "--text", "Output=1,200.5",
+            "--text", "Comp Recovery=ㅁ1", "--text", "Comp Recovery=ㅁ2", "--text", "Limit Recovery=며새 2",
+            "--text", "Comp Ratio=4;1", "--text", "Comp Ratio=4：1", "--text", "Comp Ratio=4 : 1", "--text", "Mix=1/3",
+            "--text", "Comp Threshold=－２４", "--text", "Drive=＋１．５", "--text", "Mix=５０％", "--text", "Output=—3", "--text", "Output=- 3"])
 k9 = render("k9_editor", sine(FS, 1000, 1.0, -12.0), FS, par(), ["--editor"])
 
 # C15 several controls switched at once (an A / B switch or Undo does that): the level has to go from the one setting's to
@@ -637,6 +643,11 @@ for lim in (1, 0):
 c15_mix = render("c15_mix", sine(FS, 1000, 3.0, -10.0), FS, par(gain=10, level=22, limIn=1), change(1.5, "limIn", 0) + change(1.5, "mix", 0.0))
 c15_updown = render("c15_updown", sine(FS, 1000, 3.0, -6.0), FS, par(gain=3, level=16, limIn=1),
                     ["--block", "240"] + change(1.5, "limIn", 0) + change(1.5, "gain", 0) + change(1.505, "gain", 3))
+
+# K8 again: text without a number in it, with no parameter at its default (the last of this batch: the jobs before it keep their numbers)
+k8_none = render("k8_no_number", sine(FS, 1000, 0.2, -20.0), FS, par(**dict(k4_values, output=-3.4)),
+                 [a for n in ("Comp Threshold", "Comp Ratio", "Comp Attack", "Comp Recovery", "Comp Gain", "Limit Level", "Limit Attack",
+                              "Limit Recovery", "Drive", "Mix", "Output") for g in ("dB", "-", "x") for a in ("--text", f"{n}={g}")])
 
 print(f"rendering {len(jobs)} jobs ...", flush=True)
 ok = run_batch()
@@ -1106,9 +1117,19 @@ T8 = {("Comp Recovery", "a1"): "Auto 1", ("Comp Recovery", "A1"): "Auto 1", ("Co
       ("Comp Threshold", "24"): "-24 dBFS", ("Limit Level", "10"): "-10.0 dBFS", ("Comp Recovery", "1.5 s"): "1500 ms",
       ("Limit Recovery", "0.2 sec"): "200 ms", ("Comp Recovery", "0,4초"): "400 ms", ("Comp Recovery", "1500 ms"): "1500 ms",
       ("Comp Recovery", "100 밀리초"): "100 ms", ("Comp Gain", "6"): "+6 dB",
-      ("Mix", "37.5"): "37.5 %", ("Mix", "150"): "100 %", ("Output", "−3,5"): "-3.5 dB", ("Mix", "abc"): "100 %"}
+      ("Mix", "37.5"): "37.5 %", ("Mix", "150"): "100 %", ("Output", "−3,5"): "-3.5 dB", ("Mix", "abc"): "100 %",
+      ("Comp Recovery", "1,500"): "1500 ms", ("Comp Recovery", "1,500 ms"): "1500 ms", ("Comp Recovery", "1 500"): "1500 ms",
+      ("Comp Recovery", "0,400 s"): "400 ms", ("Limit Recovery", "1,000"): "800 ms", ("Mix", "1,000"): "1 %", ("Drive", "0,500"): "+0.5 dB",
+      ("Output", "1,200.5"): "+12.0 dB", ("Comp Recovery", "ㅁ1"): "Auto 1", ("Comp Recovery", "ㅁ2"): "Auto 2",
+      ("Limit Recovery", "며새 2"): "Auto 2", ("Comp Ratio", "4;1"): "4:1", ("Comp Ratio", "4：1"): "4:1", ("Comp Ratio", "4 : 1"): "4:1",
+      ("Mix", "1/3"): "1 %", ("Comp Threshold", "－２４"): "-24 dBFS", ("Drive", "＋１．５"): "+1.5 dB", ("Mix", "５０％"): "50 %",
+      ("Output", "—3"): "-3.0 dB", ("Output", "- 3"): "-3.0 dB"}
 bad8 = [f"{n}={g} -> {texts.get((k8, n, g))} (want {w})" for (n, g), w in T8.items() if texts.get((k8, n, g)) != w]
-check(f"K8 typed values ({len(T8)}: a1, auto 1, -17.4, 1,5, the minus sign, text without a number ...)", not bad8, "; ".join(bad8))
+check(f"K8 typed values ({len(T8)}: a1, auto 1, -17.4, 1,5, 1,500, 1/3, full width, the minus sign, text without a number ...)", not bad8, "; ".join(bad8))
+N8 = {"Comp Threshold": "-36 dBFS", "Comp Ratio": "6:1", "Comp Attack": "Fast", "Comp Recovery": "Auto 2", "Comp Gain": "+14 dB",
+      "Limit Level": "-15.5 dBFS", "Limit Attack": "Slow", "Limit Recovery": "200 ms", "Drive": "+7.5 dB", "Mix": "37.5 %", "Output": "-3.4 dB"}
+bad8 = [f"{n}={g} -> {texts.get((k8_none, n, g))} (set to {w})" for n, w in N8.items() for g in ("dB", "-", "x") if texts.get((k8_none, n, g)) != w]
+check(f"K8 text without a number, {len(N8)} parameters away from their defaults: the value each has now", not bad8, "; ".join(bad8))
 check("K8 every position of every stepped parameter reads back from its own text",
       result(k8).get("choicemism") == "0" and int(result(k8).get("choicesteps", 0)) == 16 + 5 + 2 + 6 + 11 + 23 + 2 + 6 + 5 * 2,
       f"mismatches {result(k8).get('choicemism')}, positions {result(k8).get('choicesteps')}")
