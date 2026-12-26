@@ -180,43 +180,49 @@ void ThemeManager::setSettingsFileForTesting (const juce::File& f)
     settingsFileOverride() = f;
 }
 
-ThemeId ThemeManager::loadSaved()
+namespace
 {
-    const auto file = getSettingsFile();
-    if (! file.existsAsFile())
-        return ThemeId::Sakura;
-    juce::PropertiesFile props (file, settingsOptions());
-    return props.getValue ("theme") == themeName (ThemeId::Dark) ? ThemeId::Dark : ThemeId::Sakura;
+    /** What the settings file says, from one read of it; whatever it does not say (or says wrongly) is the default. */
+    struct Saved
+    {
+        bool readable = false;
+        ThemeId theme = ThemeId::Sakura;
+        float scale = 1.0f;
+        ViewId view = ViewId::Simple;
+    };
+
+    Saved readSettings()
+    {
+        Saved s;
+        const auto file = ThemeManager::getSettingsFile();
+        if (! file.existsAsFile())
+            return s;
+        juce::PropertiesFile props (file, settingsOptions());
+        s.readable = props.isValidFile();
+        if (props.getValue ("theme") == themeName (ThemeId::Dark))
+            s.theme = ThemeId::Dark;
+        const float saved = (float) props.getDoubleValue ("scale", 1.0);
+        for (float k : kScales)
+            if (std::abs (saved - k) < 0.01f)
+                s.scale = k;
+        if (props.getValue ("view") == viewName (ViewId::Full))
+            s.view = ViewId::Full;
+        return s;
+    }
 }
 
-float ThemeManager::loadSavedScale()
-{
-    const auto file = getSettingsFile();
-    if (! file.existsAsFile())
-        return 1.0f;
-    juce::PropertiesFile props (file, settingsOptions());
-    const float s = (float) props.getDoubleValue ("scale", 1.0);
-    for (float k : kScales)
-        if (std::abs (s - k) < 0.01f)
-            return k;
-    return 1.0f;      // anything else (a damaged file) is 100 %
-}
-
-ViewId ThemeManager::loadSavedView()
-{
-    const auto file = getSettingsFile();
-    if (! file.existsAsFile())
-        return ViewId::Simple;
-    juce::PropertiesFile props (file, settingsOptions());
-    return props.getValue ("view") == viewName (ViewId::Full) ? ViewId::Full : ViewId::Simple;
-}
+ThemeId ThemeManager::loadSaved()    { return readSettings().theme; }
+float ThemeManager::loadSavedScale() { return readSettings().scale; }
+ViewId ThemeManager::loadSavedView() { return readSettings().view; }
 
 ThemeManager::ThemeManager()
 {
-    gTheme = (int) loadSaved();
-    scale = loadSavedScale();
-    view = loadSavedView();
-    noteFile();
+    const auto saved = readSettings();
+    gTheme = (int) saved.theme;
+    scale = saved.scale;
+    view = saved.view;
+    if (saved.readable)     // (otherwise syncWithFile tries again)
+        noteFile();
 }
 
 void ThemeManager::noteFile()
@@ -234,18 +240,16 @@ void ThemeManager::syncWithFile()
     if (t == fileTime && size == fileSize)
         return;
     // gone, locked by another program, half written, damaged: it says nothing. The windows stay as they are
-    if (size < 0 || ! juce::PropertiesFile (file, settingsOptions()).isValidFile())
+    const auto saved = readSettings();
+    if (! saved.readable)
         return;
     fileTime = t;
     fileSize = size;
-    const auto saved = loadSaved();
-    const auto savedScale = loadSavedScale();
-    const auto savedView = loadSavedView();
-    if (saved != currentTheme() || std::abs (savedScale - scale) > 1.0e-4f || savedView != view)
+    if (saved.theme != currentTheme() || std::abs (saved.scale - scale) > 1.0e-4f || saved.view != view)
     {
-        gTheme = (int) saved;
-        scale = savedScale;
-        view = savedView;
+        gTheme = (int) saved.theme;
+        scale = saved.scale;
+        view = saved.view;
         sendSynchronousChangeMessage();
     }
 }

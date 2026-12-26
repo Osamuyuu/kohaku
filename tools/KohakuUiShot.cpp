@@ -2271,6 +2271,33 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         view->simpleButton.onClick();
         check1 ("U20 the next choice writes a whole file again, as the windows show it", savedValue ("view") == "Simple" && savedValue ("theme") == "Dark"
                                                                                               && std::abs (savedValue ("scale").getFloatValue() - 1.25f) < 1.0e-4f);
+        // a file that could not be read for a moment (locked: neither its time nor its size changes): read again later
+        {
+            const String whole = "<?xml version=\"1.0\"?><PROPERTIES><VALUE name=\"theme\" val=\"Dark\"/><VALUE name=\"scale\" val=\"1.5\"/><VALUE name=\"view\" val=\"Full\"/></PROPERTIES>";
+            const String half = whole.substring (0, whole.length() - 20).paddedRight (' ', whole.length());
+            auto writeAt = [&] (const String& text, Time t)
+            {
+                testSettings.replaceWithText (text);
+                testSettings.setLastModificationTime (t);
+            };
+            const auto t1 = Time::getCurrentTime() + RelativeTime::seconds ((double) (later += 5)), t2 = Time::getCurrentTime() + RelativeTime::seconds ((double) (later += 5));
+            writeAt (half, t1);
+            themes.syncWithFile();
+            const bool stayed = view->getShownView() == ViewId::Simple && std::abs (themes.getScale() - 1.25f) < 1.0e-4f;
+            writeAt (whole, t1);
+            themes.syncWithFile();
+            check1 ("U20 a file that cannot be read for a moment: nothing changes, then it is followed", stayed && view->getShownView() == ViewId::Full && themes.getScale() == 1.5f);
+            writeAt (half, t2);
+            {
+                ThemeManager first;         // what the first window of a session makes
+                const bool defaults = currentTheme() == ThemeId::Sakura && first.getScale() == 1.0f && first.getView() == ViewId::Simple;
+                writeAt (whole, t2);
+                first.syncWithFile();
+                check1 ("U20 ... also when that is the moment the first window opens", defaults && currentTheme() == ThemeId::Dark && first.getScale() == 1.5f && first.getView() == ViewId::Full);
+            }
+            themes.setScale (1.25f);
+            view->simpleButton.onClick();
+        }
         testSettings.setReadOnly (true);
         view->fullButton.onClick();
         tickView (16.7);
