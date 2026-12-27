@@ -3561,13 +3561,25 @@ struct Rig
         MouseWheelDetails w;
         w.deltaX = sideways ? delta : 0.0f;
         w.deltaY = sideways ? 0.0f : delta;
-        w.isReversed = w.isSmooth = w.isInertial = false;
+        w.isSmooth = ContinuousKnob::macWheel && std::abs (units) < 120;      // (a Mac marks what is not a mouse's wheel)
+        w.isReversed = w.isInertial = false;
         ModifierKeys::currentModifiers = ModifierKeys (mods);
         for (int k = 0; k < count; ++k)
         {
             wait (everyMs);
             window->getPeer()->handleMouseWheel (MouseInputSource::InputSourceType::mouse, window->getLocalPoint (&c, at), mouseMs, w);
         }
+    }
+    /** One notch of a mouse's wheel on a Mac, turned so fast that the system makes it so many lines (slowly: 0.1). */
+    void macNotch (Component& c, Point<float> at, float lines, int afterMs)
+    {
+        MouseWheelDetails w;
+        w.deltaX = 0.0f;
+        w.deltaY = 10.0f / 256.0f * lines;
+        w.isReversed = w.isSmooth = w.isInertial = false;
+        ModifierKeys::currentModifiers = ModifierKeys();
+        wait (afterMs);
+        window->getPeer()->handleMouseWheel (MouseInputSource::InputSourceType::mouse, window->getLocalPoint (&c, at), mouseMs, w);
     }
     void wait (int ms) { mouseMs += ms; fakeMs += (uint32) ms; }
 
@@ -3777,10 +3789,32 @@ static int mouseDisplayAndScreenTests()
                 check (nm + ": ... in 3 of 40", turned (40 * sign, 3, 5), (float) sign * notch, 0.51f * step);
                 check (nm + ": ... in 120 of 1", turned (sign, 120, 5), (float) sign * notch, 0.51f * step);
                 check (nm + ": ... in 15 of 8, all in the same millisecond", turned (8 * sign, 15, 0), (float) sign * notch, 0.51f * step);
+                check (nm + ": ... a whole one delivered twice counts once", turned (120 * sign, 2, 0), (float) sign * notch, 0.51f * step);
             }
             check ("U30 " + continuousSpec (k).caption + ": half a notch up", turned (20, 3, 5), 0.5f * notch, 0.51f * step);
             r.wheel (kn, centreOf (kn), -20, 3);
             check ("U30 " + continuousSpec (k).caption + ": ... down again: where it was", prm->convertFrom0to1 (prm->getValue()), prm->convertFrom0to1 (0.5f), 0.51f * step);
+            // a Mac sends less than a step of the value for a notch of a mouse's wheel turned slowly: a step it is all the
+            // same, whether the next one follows at once or after a while
+            const bool ownWheel = ContinuousKnob::macWheel;
+            ContinuousKnob::macWheel = true;
+            for (int sign : { 1, -1 })
+            {
+                r.wait (2000);
+                prm->setValueNotifyingHost (0.5f);
+                const float from = prm->convertFrom0to1 (prm->getValue());
+                int moves = 0;
+                for (int j = 0; j < 10; ++j)
+                {
+                    const float before = prm->getValue();
+                    r.macNotch (kn, centreOf (kn), 0.1f * (float) sign, j < 5 ? 100 : 1500);
+                    moves += (prm->getValue() - before) * (float) sign > 0.0f ? 1 : 0;
+                }
+                const float went = std::abs (prm->convertFrom0to1 (prm->getValue()) - from), tenSteps = 10.0f * step, tenNotches = 10.0f * 0.15f * range / 256.0f;
+                check1 ("U30 " + continuousSpec (k).caption + ": a Mac's mouse wheel turned slowly" + (sign > 0 ? " up" : " down") + ": " + String (moves) + " of ten notches moved it, by "
+                            + String (went, 2) + " in all", moves == 10 && went > tenSteps - 0.51f * step && went < jmax (tenSteps, tenNotches) + 0.51f * step);
+            }
+            ContinuousKnob::macWheel = ownWheel;
         }
         // a run of notches is one Undo step, a pause of 0.7 s ends it
         auto& mix = *v.continuous[kMixKnob];

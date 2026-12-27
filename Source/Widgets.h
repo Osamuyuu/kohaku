@@ -95,6 +95,13 @@ public:
     bool isHeld() const noexcept { return held; }
     static constexpr float kFineDrag = 0.1f;      // Ctrl, Cmd or Shift: a tenth of the movement
     static constexpr double kWheelTravel = 0.15;  // of the knob's travel for a wheel delta of 1 (a notch on Windows: 0.234)
+    /** Whose wheel it is: a Mac marks what comes from a touchpad, on Windows a notch is known by its size. (The window test
+        tries both.) */
+   #if JUCE_MAC
+    static inline bool macWheel = true;
+   #else
+    static inline bool macWheel = false;
+   #endif
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
     static juce::Rectangle<int> boundsFor (int knob);

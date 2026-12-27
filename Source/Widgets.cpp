@@ -404,19 +404,29 @@ void ContinuousKnob::mouseDoubleClick (const juce::MouseEvent& e)
 
 // The knob goes where the sum of the wheel's messages is. (juce::Slider moves a whole step for each of them at least,
 // so that a touchpad or a fine wheel, up to 120 messages to a notch, ran away with it, and drops those that come in
-// the same millisecond.) A notch in one message is what it is in juce::Slider.
+// the same millisecond.) A notch in one message is what it is in juce::Slider: a step of the value at least (a Mac
+// sends less than that for a mouse's wheel turned slowly), and one if it is delivered twice.
 void ContinuousKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
     const float sideways = std::abs (w.deltaX) > std::abs (w.deltaY) && ! e.mods.isShiftDown() ? (w.isReversed ? w.deltaX : -w.deltaX) : 0.0f;
     const float delta = sideways != 0.0f ? sideways : verticalWheel (e, w);
     if (delta == 0.0f || e.mods.isAnyMouseButtonDown())
         return;
+    const bool notch = macWheel ? ! w.isSmooth : juce::roundToInt (std::abs (delta) * 512.0f) >= 120;      // (see SteppedKnob)
     const auto now = e.eventTime.toMilliseconds();
+    if (notch && now == lastWheelMs)
+        return;
     if (now - lastWheelMs > 1000 || getValue() != wheelLeft)        // a new scroll, or something else has moved the knob
         wheelAt = valueToProportionOfLength (getValue());
     lastWheelMs = now;
     wheelAt = juce::jlimit (0.0, 1.0, wheelAt + kWheelTravel * delta * (isFine (e.mods) ? kFineDrag : 1.0f));
-    const double wanted = getNormalisableRange().snapToLegalValue (proportionOfLengthToValue (wheelAt));
+    const auto range = getNormalisableRange();
+    double wanted = range.snapToLegalValue (proportionOfLengthToValue (wheelAt));
+    if (notch && wanted == getValue())
+    {
+        wanted = range.snapToLegalValue (wanted + (delta > 0.0f ? getInterval() : -getInterval()));
+        wheelAt = valueToProportionOfLength (wanted);
+    }
     if (wanted != getValue())
     {
         {
