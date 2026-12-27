@@ -2317,6 +2317,25 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         testSettings.replaceWithText ("<?xml version=\"1.0\"?><PROPERTIES><VALUE name=\"theme\" val=\"Dark\"/><VALUE name=\"view\" val=\"Wide\"/></PROPERTIES>");
         check1 ("U20 a view this version does not know: Simple, the theme beside it is read", ThemeManager::loadSavedView() == ViewId::Simple
                                                                                                   && ThemeManager::loadSaved() == ThemeId::Dark);
+        // an update: the file as 1.0.2 leaves it, theme and UI scale and nothing else
+        {
+            testSettings.deleteFile();
+            {
+                PropertiesFile::Options o;
+                o.storageFormat = PropertiesFile::storeAsXML;
+                PropertiesFile old (testSettings, o);
+                old.setValue ("theme", "Dark");
+                old.setValue ("scale", 1.5);
+                old.saveIfNeeded();
+            }
+            ThemeManager first;
+            check1 ("U20 the settings file of 1.0.2: its theme and UI scale, in the Simple view",
+                    testSettings.existsAsFile() && currentTheme() == ThemeId::Dark && first.getScale() == 1.5f && first.getView() == ViewId::Simple);
+            first.setView (ViewId::Full);
+            ThemeManager next;
+            check1 ("U20 ... after one click on Full: Full, with the same theme and UI scale", savedValue ("view") == "Full" && currentTheme() == ThemeId::Dark
+                                                                                                  && next.getScale() == 1.5f && next.getView() == ViewId::Full);
+        }
         themes.setTheme (ThemeId::Sakura);
         themes.setScale (1.0f);
     }
