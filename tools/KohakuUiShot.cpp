@@ -3534,12 +3534,14 @@ struct Rig
             mouse (c, at + by * ((float) k / 8.0f), button | keys);
         mouse (c, at + by, keys);
     }
-    /** Wheel messages of so many units each (120 = a notch), as JUCE hands them on from Windows. */
-    void wheel (Component& c, Point<float> at, int units, int count = 1, int mods = 0, int everyMs = 5)
+    /** Wheel messages of so many units each (120 = a notch), as JUCE hands them on from Windows. sideways: as a Mac
+        sends the up and down of a wheel while Shift is held. */
+    void wheel (Component& c, Point<float> at, int units, int count = 1, int mods = 0, int everyMs = 5, bool sideways = false)
     {
+        const float delta = 0.5f * (float) units / 256.0f;
         MouseWheelDetails w;
-        w.deltaX = 0.0f;
-        w.deltaY = 0.5f * (float) units / 256.0f;
+        w.deltaX = sideways ? delta : 0.0f;
+        w.deltaY = sideways ? 0.0f : delta;
         w.isReversed = w.isSmooth = w.isInertial = false;
         ModifierKeys::currentModifiers = ModifierKeys (mods);
         for (int k = 0; k < count; ++k)
@@ -3811,6 +3813,30 @@ static int mouseDisplayAndScreenTests()
                     wrong.add (steppedSpec (k->getKnob()).caption);
             }
             check1 (String ("U31 ") + key.name + " + drag on the stepped knobs: one position where it is three without" + (wrong.isEmpty() ? String() : ": not " + wrong.joinIntoString (", ")), wrong.isEmpty());
+        }
+        // a Mac turns the wheel sideways while Shift is down
+        for (int notch : { 120, -120 })
+        {
+            const String way = notch > 0 ? " up" : " down";
+            auto* prm = v.continuous[kDriveKnob]->getParameter();
+            auto& kn = *v.continuous[kDriveKnob];
+            r.wait (2000);
+            prm->setValueNotifyingHost (0.3f);
+            const float from = prm->getValue();
+            r.wheel (kn, centreOf (kn), notch, 10, ModifierKeys::shiftModifier, 5, true);
+            check ("U31 Shift + wheel" + way + " as a Mac sends it (sideways), ten notches: one", prm->getValue() - from, (notch > 0 ? 0.15f : -0.15f) * 0.234375f, 0.004f);
+            StringArray wrong;
+            for (auto* k : v.stepped)
+            {
+                auto* q = k->getParameter();
+                q->setValueNotifyingHost (0.5f);
+                const int before = k->getIndex();
+                r.wait (2000);
+                r.wheel (*k, k->getLocalBounds().toFloat().getCentre(), notch, 1, ModifierKeys::shiftModifier, 5, true);
+                if (k->getIndex() != before + (notch > 0 ? 1 : -1))
+                    wrong.add (q->getName (40));
+            }
+            check1 ("U31 ... one notch" + way + " on the stepped knobs: one position" + (wrong.isEmpty() ? String() : ": not " + wrong.joinIntoString (", ")), wrong.isEmpty());
         }
         ModifierKeys::currentModifiers = ModifierKeys();
     }
