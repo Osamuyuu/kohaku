@@ -4197,32 +4197,38 @@ static int mouseDisplayAndScreenTests()
     // ================================================================ U37 the middle of a capital letter is the middle of its line (on a Mac)
     for (bool bold : { false, true })
     {
-        // where the middle of an "H" lies in a box of 100 x 100, above (-) or below the middle of the box, in ems
+        // where the middle of an "H" lies in a large box (JUCE draws a line at a whole pixel), above (-) or below the
+        // middle of the box, in ems
+        constexpr int box = 400;
         auto middle = [] (const Font& font)
         {
-            Image img (Image::RGB, 100, 100, true, SoftwareImageType());
+            Image img (Image::RGB, box, box, true, SoftwareImageType());
             {
                 Graphics g (img);
                 g.setColour (Colours::white);
                 g.setFont (font);
-                g.drawText ("H", Rectangle<int> (0, 0, 100, 100), Justification::centred, false);
+                g.drawText ("H", img.getBounds(), Justification::centred, false);
             }
             const Image::BitmapData d (img, Image::BitmapData::readOnly);
-            int top = 100, bottom = 0;
-            for (int y = 0; y < 100; ++y)
-                for (int x = 0; x < 100; ++x)
+            int top = box, bottom = 0;
+            for (int y = 0; y < box; ++y)
+                for (int x = 0; x < box; ++x)
                     if (d.getPixelColour (x, y).getRed() > 128)
                     {
                         top = jmin (top, y);
                         bottom = jmax (bottom, y + 1);
                     }
-            return (0.5f * (float) (top + bottom) - 50.0f) / font.getHeightInPoints();
+            return 0.5f * (float) (top + bottom - box) / font.getHeightInPoints();
         };
-        const auto options = FontOptions (uiTypefaceName(), 80.0f, bold ? Font::bold : Font::plain);
-        const Font plain (options), centred (centredOnCapitals (options)), used (uiFont (80.0f, bold));
+        const auto options = FontOptions (uiTypefaceName(), 0.8f * (float) box, bold ? Font::bold : Font::plain);
+        const Font plain (options), centred (centredOnCapitals (options)), used (uiFont (0.8f * (float) box, bold));
         const String label = String ("U37 ") + (bold ? "bold" : "plain");
         check (label + ": the middle of a capital letter against the middle of its line, centred (in ems; as the font comes: " + String (middle (plain), 3) + ")", middle (centred), 0.0f, 0.012f);
         check (label + " ... the letters keep their size", centred.getHeightInPoints(), plain.getHeightInPoints(), 0.01f, 2);
+        // the Mac's font has its capitals about 0.03 em above the baseline (as measured there)
+        const Font raised (centredOnCapitals (options, { 0.0f, -0.735f, 0.6f, 0.705f }));
+        check (label + " ... a capital from 0.030 to 0.735 em above the baseline: its middle above the line's lower edge as far as below the upper one",
+               raised.getAscentInPoints() / raised.getHeightInPoints() - 0.3825f, raised.getDescentInPoints() / raised.getHeightInPoints() + 0.3825f, 0.001f, 4);
        #if JUCE_MAC
         check (label + " ... the window's font on a Mac", middle (used), 0.0f, 0.012f);
        #else
