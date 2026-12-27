@@ -1013,9 +1013,11 @@ for name, k in s11.items():
 times = secms.get(s12, [])
 if len(times) >= 120:
     noise_t = float(np.mean(times[0:2]))
-    late = float(np.max(times[100:120]))
-    check("S12 120 s of silence after noise: no slow-down (100-120 s per second <= 1.5 x the noise)", late <= 1.5 * noise_t,
-          f"{late:.2f} ms against {noise_t:.2f} ms per second of audio")
+    # (the middle one of the twenty seconds: numbers too small for the processor's fast path slow down every one of them,
+    #  another program on a shared machine one or two)
+    late, slowest = float(np.median(times[100:120])), float(np.max(times[100:120]))
+    check("S12 120 s of silence after noise: no slow-down (median of the seconds 100-120 <= 1.5 x the noise)", late <= 1.5 * noise_t,
+          f"{late:.2f} ms against {noise_t:.2f} ms per second of audio; the slowest {slowest:.2f} ms")
 else:
     check("S12 denormal timing available", False, f"{len(times)} seconds timed")
 
