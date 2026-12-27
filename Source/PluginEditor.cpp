@@ -748,7 +748,7 @@ juce::Rectangle<int> KohakuAudioProcessorEditor::screenArea() const
     const auto here = getScreenBounds();
     const auto* d = shown ? displays.getDisplayForRect (here) : nullptr;
     if (d == nullptr || ! d->logicalBounds.intersects (here.toFloat()))
-        d = displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+        d = displays.getDisplayForPoint (juce::Desktop::getMousePosition().toFloat());
     if (d == nullptr)
         d = displays.getPrimaryDisplay();
     return d != nullptr ? d->userBounds.toNearestInt() : juce::Rectangle<int>();

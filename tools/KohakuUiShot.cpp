@@ -3867,6 +3867,19 @@ static int mouseDisplayAndScreenTests()
         check1 ("U32 speech: the GR number against its needle, " + String (grTicks) + " ticks: at most " + String (grOff, 2) + " dB apart (0.3)", grTicks > 300 && grOff <= 0.3f);
     }
     {
+        // the same for a reduction the scale has no room for (20 dB)
+        Rig r (512, [] (KohakuAudioProcessor& p)
+        {
+            p.apvts.getParameter (pid::compThresh)->setValueNotifyingHost (0.0f);
+            p.apvts.getParameter (pid::compRatio)->setValueNotifyingHost (1.0f);
+        });
+        r.play (4.0, sine (997.0, 0.0));
+        const float gr = jmax (r.proc->grDb[0].load(), r.proc->grDb[1].load());
+        const auto hint = r.view->hintFor (&r.view->grMeter);
+        check1 ("U32 " + String (gr, 1) + " dB of reduction: '" + hint + "', the needle at its stop (" + String (r.view->grMeter.getAngleDeg (0), 1) + " deg)",
+                gr > 21.0f && std::abs (reading (hint) - gr) <= 0.15f && std::abs (r.view->grMeter.getAngleDeg (0) - needleDeg (1.04f)) < 0.01f);
+    }
+    {
         // audio that arrives in bursts further apart than the displays wait for before they go to rest
         for (int blk : { 16384, 48000 })
         {
@@ -4015,7 +4028,7 @@ static int mouseDisplayAndScreenTests()
                 if (w > (float) r.view->hintLabel.getWidth())
                     cut.add (t);
             }
-        check1 ("U34 letters " + String (roundToInt (100.0f * stretch)) + " % wide: " + String (hints.size()) + " hints, the widest " + String (widest, 0) + " px: all of them whole in the bar"
+        check1 ("U34 letters " + String (roundToInt (100.0f * stretch)) + " % wide: " + String (hints.size()) + " hints, the widest " + String (roundToInt (widest)) + " px: all of them whole in the bar"
                     + (cut.isEmpty() ? String() : ", but not: " + cut.joinIntoString (" | ")), cut.isEmpty() && hints.size() > 40);
     }
     setFontStretchForTesting (1.0f);
