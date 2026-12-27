@@ -4199,7 +4199,7 @@ static int mouseDisplayAndScreenTests()
     {
         // where the middle of an "H" lies in a large box (JUCE draws a line at a whole pixel), above (-) or below the
         // middle of the box, in ems
-        constexpr int box = 400;
+        static constexpr int box = 400;
         auto middle = [] (const Font& font)
         {
             Image img (Image::RGB, box, box, true, SoftwareImageType());
