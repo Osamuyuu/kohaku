@@ -200,8 +200,6 @@ Easier to read, in both views and both themes, at 100 % UI scale (sizes as a tex
   red of the scale is deeper.
 - The position a stepped knob stands at has a larger dot with a ring, the chosen side of ATTACK is underlined, a chosen
   button has an outline.
-- The hint bar also explains whatever name, number or scale on the panel the mouse is over.
-- A window whose UI scale is larger than the screen opens as large as fits. The chosen scale is kept.
 
 Fixed:
 
@@ -225,8 +223,12 @@ Fixed:
   without a blank, `@` in one with a blank) the scripts say so before the prompt, and what to do, instead of "in use". A path
   that is too long to copy from is refused before the installed version is touched.
 
-Changed: Shift works like Ctrl (Cmd on a Mac) for fine movement, the keys also slow the wheel on DRIVE, MIX and OUTPUT and the
-drag on the stepped knobs.
+Changed:
+
+- A window that would not fit the screen at the chosen UI scale opens as large as fits. The choice is kept.
+- The hint bar also explains whatever name, number or scale on the panel the mouse is over.
+- Shift works like Ctrl (Cmd on a Mac) for fine movement, and these keys also slow the wheel on DRIVE, MIX and OUTPUT and the
+  drag on the stepped knobs.
 
 The sound and the parameters are those of 1.0.2; sessions open as before.
 
