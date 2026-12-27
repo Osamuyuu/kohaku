@@ -13,9 +13,29 @@ namespace
 void setFontStretchForTesting (float stretch) { gStretch = stretch; }
 float getFontStretch() noexcept { return gStretch; }
 
+juce::FontOptions centredOnCapitals (const juce::FontOptions& options)
+{
+    const juce::Font f (options.withHeight (100.0f));
+    juce::GlyphArrangement letter;
+    letter.addLineOfText (f, "H", 0.0f, 0.0f);
+    juce::Path outline;
+    letter.createPath (outline);
+    // (all in ems; ascent + descent stay together what they were, or the letters would change their size)
+    const float em = f.getHeightInPoints(), capital = -outline.getBounds().getY() / em;
+    const float line = (f.getAscentInPoints() + f.getDescentInPoints()) / em;
+    return options.withAscentOverride (0.5f * (line + capital)).withDescentOverride (0.5f * (line - capital));
+}
+
 juce::Font uiFont (float height, bool bold)
 {
-    auto f = juce::Font (juce::FontOptions (uiTypefaceName(), height, bold ? juce::Font::bold : juce::Font::plain));
+    auto options = [] (float h, bool b) { return juce::FontOptions (uiTypefaceName(), h, b ? juce::Font::bold : juce::Font::plain); };
+   #if JUCE_MAC
+    // Apple SD Gothic Neo keeps its capitals and digits above the middle of the line: in buttons and wells they sat too high
+    static const juce::FontOptions centred[] { centredOnCapitals (options (100.0f, false)), centredOnCapitals (options (100.0f, true)) };
+    const juce::Font f (centred[bold ? 1 : 0].withHeight (height));
+   #else
+    const juce::Font f (options (height, bold));
+   #endif
     return gStretch != 1.0f ? f.withHorizontalScale (gStretch) : f;
 }
 

@@ -23,6 +23,10 @@ float getFontStretch() noexcept;
 
 juce::Font uiFont (float height, bool bold = false);
 
+/** The same font with the middle of its capital letters and digits in the middle of the line (JUCE centres a line by the
+    font's ascent and descent, and not every font has its letters halfway between them). The letters keep their size. */
+juce::FontOptions centredOnCapitals (const juce::FontOptions&);
+
 /** Width of a text in a font (not squeezed: what drawText needs to draw it whole). */
 float textWidth (const juce::Font&, const juce::String&);
 

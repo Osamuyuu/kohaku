@@ -4109,5 +4109,41 @@ static int mouseDisplayAndScreenTests()
         theme.setScale (1.0f);
         theme.setView (ViewId::Simple);
     }
+
+    // ================================================================ U37 the middle of a capital letter is the middle of its line (on a Mac)
+    for (bool bold : { false, true })
+    {
+        // where the middle of an "H" lies in a box of 100 x 100, above (-) or below the middle of the box, in ems
+        auto middle = [] (const Font& font)
+        {
+            Image img (Image::RGB, 100, 100, true, SoftwareImageType());
+            {
+                Graphics g (img);
+                g.setColour (Colours::white);
+                g.setFont (font);
+                g.drawText ("H", Rectangle<int> (0, 0, 100, 100), Justification::centred, false);
+            }
+            const Image::BitmapData d (img, Image::BitmapData::readOnly);
+            int top = 100, bottom = 0;
+            for (int y = 0; y < 100; ++y)
+                for (int x = 0; x < 100; ++x)
+                    if (d.getPixelColour (x, y).getRed() > 128)
+                    {
+                        top = jmin (top, y);
+                        bottom = jmax (bottom, y + 1);
+                    }
+            return (0.5f * (float) (top + bottom) - 50.0f) / font.getHeightInPoints();
+        };
+        const auto options = FontOptions (uiTypefaceName(), 80.0f, bold ? Font::bold : Font::plain);
+        const Font plain (options), centred (centredOnCapitals (options)), used (uiFont (80.0f, bold));
+        const String label = String ("U37 ") + (bold ? "bold" : "plain");
+        check (label + ": the middle of a capital letter against the middle of its line, centred (in ems; as the font comes: " + String (middle (plain), 3) + ")", middle (centred), 0.0f, 0.012f);
+        check (label + " ... the letters keep their size", centred.getHeightInPoints(), plain.getHeightInPoints(), 0.01f, 2);
+       #if JUCE_MAC
+        check (label + " ... the window's font on a Mac", middle (used), 0.0f, 0.012f);
+       #else
+        check (label + " ... the window's font on Windows is the system's as it comes", used.getAscent(), plain.getAscent(), 0.0f, 2);
+       #endif
+    }
     return fails;
 }
