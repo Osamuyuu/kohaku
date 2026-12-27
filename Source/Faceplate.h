@@ -120,8 +120,9 @@ float continuousAngle (int knob, float value) noexcept;
 enum HeaderButton { kGearBox, kFullBox, kSimpleBox, kRedoBox, kUndoBox, kCopyBox, kBBox, kABox, kNumHeaderButtons };
 juce::Rectangle<int> headerButtonBox (int button);
 
-/** Value well under a knob centred at c. */
+/** Value well under a knob centred at c, and the box of its name. */
 juce::Rectangle<float> wellBox (juce::Point<float> c);
+juce::Rectangle<float> knobNameBox (juce::Point<float> c);
 
 //==============================================================================
 // The two views. A part keeps its geometry from the full panel; Simple moves and enlarges it as a whole.
@@ -157,14 +158,21 @@ struct LeverSpec
 const LeverSpec& leverSpec (int lever);
 /** The FAST (up = true) or SLOW label box of an ATTACK lever. */
 juce::Rectangle<float> attackLabelBox (int lever, bool up);
+/** Where a lever's name is engraved: over it, or to its left. On the full panel; placeMasterLever() moves it. */
+juce::Rectangle<float> leverNameBox (int lever, ViewId);
+/** The names HEAT and OVER, to the left of their lamps (placeOverLamp() moves the second). */
+juce::Rectangle<float> lampNameBox (bool over, ViewId);
+/** The titles COMPRESS and LIMIT over their sections. */
+juce::Rectangle<float> sectionTitleBox (bool limit);
 
 //==============================================================================
 // Meters
 juce::Rectangle<float> meterWindow (bool gr);
 juce::Rectangle<float> meterFace (bool gr);
 juce::Point<float> meterPivot (bool gr);
-/** Gain reduction meter: proportion of the scale for g dB (logarithmic: 0 .. 20 dB). */
+/** Gain reduction meter: proportion of the scale for g dB (logarithmic; 20 dB = 1, more goes on past it), and back. */
 float grProportion (float grDb) noexcept;
+float grFromProportion (float proportion) noexcept;
 /** VU meter: proportion of the scale for a reading in VU (+3 VU = 1). */
 float vuProportion (float vu) noexcept;
 /** Needle angle in degrees from 12 o'clock for a proportion of the scale. */

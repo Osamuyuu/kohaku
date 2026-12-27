@@ -293,7 +293,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
     if (editorTest)
     {
         // the plug-in's own editor inside a host window placed off-screen, audio running, then closed
-        if (auto* ed = inst->createEditorIfNeeded())
+        if (auto* ed = inst->createEditorAndMakeActive())
         {
             auto* win = new DocumentWindow ("editor test", Colours::black, 0);
             win->setUsingNativeTitleBar (true);
@@ -321,7 +321,7 @@ static int runJob (AudioPluginFormatManager& pfm, const PluginDescription& type,
         }
         else
         {
-            say ("editor: createEditorIfNeeded returned null");
+            say ("editor: createEditorAndMakeActive returned null");
             return 8;
         }
     }

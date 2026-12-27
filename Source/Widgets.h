@@ -13,11 +13,15 @@ namespace kohaku
 void redraw (juce::Component&);
 int getRedrawCount() noexcept;
 
+/** Ctrl, Cmd or Shift is down: finer movement, on every control and on both systems. */
+bool isFine (const juce::ModifierKeys&) noexcept;
+
 //==============================================================================
 /** A knob with detents: THRESHOLD, RATIO, RECOVERY, GAIN, LEVEL. Click a number or a dot = that position; drag
     up or right = more (one position per few pixels); wheel = one position per notch (the parts of a notch a
-    touchpad or a fine wheel sends add up); double-click the cap = the
-    default. The numbers by it are engraved on the panel; this draws the cap and the dots. */
+    touchpad or a fine wheel sends add up); double-click the cap = the default; Ctrl, Cmd or Shift + drag = slower.
+    Only the left mouse button does anything, and the wheel does nothing while a button is down (this and the other
+    controls). The numbers by it are engraved on the panel; this draws the cap and the dots. */
 class SteppedKnob : public juce::Component
 {
 public:
@@ -53,6 +57,7 @@ public:
     std::function<void()> onEdited;       // after every edit that ended (the editor updates Undo / Redo at once)
 
     static constexpr float kSmoothWheelStep = 0.25f;
+    static constexpr float kFineDrag = 1.0f / 3.0f;       // Ctrl, Cmd or Shift + drag: three times as far for a position
 
 private:
     enum class Hit { none, cap, label, dot };
@@ -64,6 +69,8 @@ private:
     int knob = 0, n = 2, index = 0, downIndex = 0;
     float shownDeg = 0.0f, speedDegPerS = 0.0f;
     bool animate = true, moved = false, gestureOpen = false, held = false;
+    juce::Point<float> lastPos;           // of the mouse, during a drag
+    float travel = 0.0f;                  // ... and how far it has gone up and right
     float wheelSum = 0.0f;                // trackpad (macOS)
     int wheelUnits = 0;                   // Windows: messages smaller than a notch, in WHEEL_DELTA units (120 = a notch)
     juce::int64 lastWheelMs = 0;
@@ -71,8 +78,8 @@ private:
 };
 
 //==============================================================================
-/** DRIVE, MIX, OUTPUT: an amber cap that turns 270 degrees. Drag, wheel, Ctrl / Cmd + drag = fine, double-click =
-    the default. The scale is engraved on the panel. */
+/** DRIVE, MIX, OUTPUT: an amber cap that turns 270 degrees. Drag, wheel (its small messages add up), with Ctrl, Cmd
+    or Shift = fine, double-click = the default. The scale is engraved on the panel. */
 class ContinuousKnob : public juce::Slider
 {
 public:
@@ -86,7 +93,8 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     juce::RangedAudioParameter* getParameter() const noexcept { return param; }
     bool isHeld() const noexcept { return held; }
-    static constexpr float kFineDrag = 0.1f;      // Ctrl / Cmd + drag: a tenth of the movement
+    static constexpr float kFineDrag = 0.1f;      // Ctrl, Cmd or Shift: a tenth of the movement
+    static constexpr double kWheelTravel = 0.15;  // of the knob's travel for a wheel delta of 1 (a notch on Windows: 0.234)
     /** Angle of the pointer now, radians clockwise from 12 o'clock (7 o'clock = 1.25 pi). */
     float getPointerAngle();
     static juce::Rectangle<int> boundsFor (int knob);
@@ -98,6 +106,8 @@ private:
     bool dragging = false, held = false;
     juce::Point<float> downPos, lastPos, fedPos;  // the mouse (at the press, last), and the position the slider is handed instead
     double downProportion = 0.0;                  // where the knob was at the press
+    double wheelAt = 0.0, wheelLeft = 0.0;        // where the wheel has turned it to (between two steps too), and the value it left
+    juce::int64 lastWheelMs = -1000000;
     std::unique_ptr<juce::SliderParameterAttachment> attachment;
 };
 
@@ -109,6 +119,7 @@ class ValueWell : public juce::Label
 public:
     ValueWell (juce::AudioProcessorValueTreeState&, const juce::String& paramID);
     void paint (juce::Graphics&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
     void applyThemeColours();
     /** The size of the text, also of one being typed. */
     void setTextHeight (float);
@@ -136,6 +147,7 @@ public:
     ~Lever() override = default;
 
     void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
 
     bool isUp() const noexcept { return up; }
@@ -158,7 +170,7 @@ private:
 
     juce::RangedAudioParameter* param = nullptr;
     int lever = 0;
-    bool up = true, inactive = false;
+    bool up = true, inactive = false, pressed = false;
     juce::ParameterAttachment attachment;
 };
 
@@ -238,6 +250,19 @@ private:
 
 /** Greyed: the control has nothing to do right now (it still works). Its text stays readable. */
 constexpr float kGreyed = 0.62f;
+
+/** A button of the header: the left mouse button presses it, the others do nothing. */
+class PanelButton : public juce::TextButton
+{
+public:
+    using juce::TextButton::TextButton;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+private:
+    bool pressed = false;
+};
 
 /** Settings (gear) button: theme and UI scale. */
 class GearButton : public juce::Button

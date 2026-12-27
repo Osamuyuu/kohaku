@@ -45,6 +45,12 @@ namespace
         return { x, box.getCentreY() - h * 0.5f, w, h };
     }
 
+    juce::Font lampNameFont (ViewId view)
+    {
+        return view == ViewId::Simple ? uiFont (lettering (view).name / geo::kSimpleMasterScale, true) : uiFont (lettering (view).small, true);
+    }
+    juce::Font sectionTitleFont() { return uiFont (22.0f, true).withExtraKerningFactor (0.12f); }
+
     void solid (const Rect& r, bool circle, const juce::String& name) { solidsLog().push_back ({ r.transformedBy (unit), circle, name }); }
 
     void print (juce::Graphics& g, const juce::String& text, Rect box, const juce::Font& font, J just, juce::Colour colour,
@@ -391,14 +397,43 @@ juce::Rectangle<float> attackLabelBox (int lever, bool up)
     return { c.x + 16.0f, c.y + (up ? -28.0f : 9.0f), textWidth (f, t) + 4.0f, 19.0f };
 }
 
+juce::Rectangle<float> knobNameBox (juce::Point<float> c) { return Rect (150.0f, 22.0f).withCentre ({ c.x, c.y + geo::kNameDy }); }
+
+juce::Rectangle<float> leverNameBox (int lever, ViewId view)
+{
+    const bool simple = view == ViewId::Simple;
+    const auto& s = leverSpec (lever);
+    const auto c = s.centre;
+    if (! simple && (lever == kLinkLever || lever == kBypassLever))
+        return Rect (80.0f, 20.0f).withCentre ({ c.x + 12.0f, c.y - (lever == kLinkLever ? 44.0f : 50.0f) });
+    if (lever == kSatLever)
+        return { geo::kSatX - 30.0f, geo::kSatNameY, 60.0f, 20.0f };
+    const float w = textWidth (uiFont (lettering (view).name / (simple ? geo::kSimpleMasterScale : 1.0f), true), s.caption) + 4.0f;
+    return { c.x - 18.0f - w, c.y - 10.0f, w, 20.0f };
+}
+
+juce::Rectangle<float> lampNameBox (bool over, ViewId view)
+{
+    const auto f = lampNameFont (view);
+    const float w = textWidth (f, over ? "OVER" : "HEAT") + 4.0f, h = f.getHeight() + 0.5f;
+    return { (over ? geo::kOverLampX : geo::kHeatLampX) - 14.0f - w, geo::kLampY - 0.5f * h, w, h };
+}
+
+juce::Rectangle<float> sectionTitleBox (bool limit)
+{
+    return { (limit ? geo::kGroove1 : geo::kLeft) + 18.0f, geo::kTitleY, textWidth (sectionTitleFont(), limit ? "LIMIT" : "COMPRESS") + 8.0f, geo::kTitleH };
+}
+
 juce::Rectangle<float> meterWindow (bool gr) { return { gr ? geo::kGrMeterX : geo::kVuMeterX, geo::kMeterY, geo::kMeterW, geo::kMeterH }; }
 juce::Rectangle<float> meterFace (bool gr) { return meterWindow (gr).withHeight (geo::kBandDy).withTrimmedTop (geo::kFaceInset).reduced (geo::kFaceInset, 0.0f); }
 juce::Point<float> meterPivot (bool gr) { return { meterWindow (gr).getCentreX(), geo::kMeterY + geo::kPivotDy }; }
 
 float grProportion (float grDb) noexcept
 {
-    return std::log10 (1.0f + juce::jlimit (0.0f, 20.0f, grDb) / 2.0f) / std::log10 (11.0f);
+    return std::log10 (1.0f + juce::jmax (0.0f, grDb) / 2.0f) / std::log10 (11.0f);
 }
+
+float grFromProportion (float proportion) noexcept { return 2.0f * (std::pow (11.0f, juce::jmax (0.0f, proportion)) - 1.0f); }
 
 float vuProportion (float vu) noexcept { return std::pow (10.0f, (vu - 3.0f) / 20.0f); }
 
@@ -413,7 +448,7 @@ juce::Rectangle<float> legendBox (bool right)
 //==============================================================================
 const Lettering& lettering (ViewId view) noexcept
 {
-    static const Lettering full { 18.7f, 20.0f, 20.0f, 17.3f, 17.3f }, simple { 24.0f, 24.0f, 20.0f, 23.0f, 18.7f };
+    static const Lettering full { 18.7f, 20.0f, 20.0f, 17.3f, 17.3f }, simple { 24.0f, 26.7f, 20.0f, 23.0f, 18.7f };
     return view == ViewId::Full ? full : simple;
 }
 
@@ -718,7 +753,7 @@ void drawFaceplate (juce::Graphics& g, const Palette& p, ViewId view)
     const auto nameFont = uiFont (sizes.name / knobScale, true).withExtraKerningFactor (0.06f);
     auto engraveName = [&] (const juce::String& name, Pt c)
     {
-        engrave (g, p, name, Rect (150.0f, 22.0f).withCentre ({ c.x, c.y + geo::kNameDy }), nameFont, J::centred, p.ink, "caption");
+        engrave (g, p, name, knobNameBox (c), nameFont, J::centred, p.ink, "caption");
     };
 
     // ---- continuous knobs: scale, name (the cap and the value well are moving parts)
@@ -780,28 +815,24 @@ void drawFaceplate (juce::Graphics& g, const Palette& p, ViewId view)
 
     // ---- lamps with their names in the upper corners
     {
-        auto cornerLamp = [&] (float x, const juce::String& name, float enlarged)
+        auto cornerLamp = [&] (bool over)
         {
-            const auto f = uiFont ((simple ? sizes.name : sizes.small) / enlarged, true);
-            const float w = textWidth (f, name) + 4.0f, h = f.getHeight() + 0.5f;
-            engrave (g, p, name, { x - 14.0f - w, geo::kLampY - 0.5f * h, w, h }, f, J::centredRight, p.ink, "lamp");
-            solid (Rect (2.0f * geo::kLampR + 4.0f, 2.0f * geo::kLampR + 4.0f).withCentre ({ x, geo::kLampY }), true, "lamp");
+            engrave (g, p, over ? "OVER" : "HEAT", lampNameBox (over, view), lampNameFont (view), J::centredRight, p.ink, "lamp");
+            solid (Rect (2.0f * geo::kLampR + 4.0f, 2.0f * geo::kLampR + 4.0f).withCentre ({ over ? geo::kOverLampX : geo::kHeatLampX, geo::kLampY }), true, "lamp");
         };
         if (! simple)
-            cornerLamp (geo::kHeatLampX, "HEAT", 1.0f);
+            cornerLamp (false);
         const Unit placed (g, placeOverLamp (view));
-        cornerLamp (geo::kOverLampX, "OVER", simple ? geo::kSimpleMasterScale : 1.0f);
+        cornerLamp (true);
     }
 
     // ---- lower tier: section titles
     if (! simple)
     {
-        const auto tf = uiFont (22.0f, true).withExtraKerningFactor (0.12f);
-        for (auto [t, x0, lampX] : { std::tuple<const char*, float, float> { "COMPRESS", geo::kLeft, geo::kCompLampX },
-                                     std::tuple<const char*, float, float> { "LIMIT", geo::kGroove1, geo::kLimLampX } })
+        for (bool limit : { false, true })
         {
-            engrave (g, p, t, { x0 + 18.0f, geo::kTitleY, textWidth (tf, t) + 8.0f, geo::kTitleH }, tf, J::centredLeft, p.ink, "section");
-            solid (Rect (2.0f * geo::kSectionLampR + 4.0f, 2.0f * geo::kSectionLampR + 4.0f).withCentre ({ lampX, geo::kSectionLampY }), true, "lamp");
+            engrave (g, p, limit ? "LIMIT" : "COMPRESS", sectionTitleBox (limit), sectionTitleFont(), J::centredLeft, p.ink, "section");
+            solid (Rect (2.0f * geo::kSectionLampR + 4.0f, 2.0f * geo::kSectionLampR + 4.0f).withCentre ({ limit ? geo::kLimLampX : geo::kCompLampX, geo::kSectionLampY }), true, "lamp");
         }
     }
 
@@ -814,15 +845,8 @@ void drawFaceplate (juce::Graphics& g, const Palette& p, ViewId view)
         const auto f = uiFont (sizes.name / (simple ? geo::kSimpleMasterScale : 1.0f), true);
         const auto& s = leverSpec (k);
         const auto c = s.centre;
-        if (! simple && (k == kLinkLever || k == kBypassLever))
-            engrave (g, p, s.caption, Rect (80.0f, 20.0f).withCentre ({ c.x + 12.0f, c.y - (k == kLinkLever ? 44.0f : 50.0f) }), f, J::centred, p.ink, "master");
-        else if (k == kSatLever)
-            engrave (g, p, s.caption, { geo::kSatX - 30.0f, geo::kSatNameY, 60.0f, 20.0f }, f, J::centred, p.ink, "switch");
-        else
-        {
-            const float w = textWidth (f, s.caption) + 4.0f;
-            engrave (g, p, s.caption, { c.x - 18.0f - w, c.y - 10.0f, w, 20.0f }, f, J::centredRight, p.ink, "switch");
-        }
+        const bool above = ! simple && (k == kLinkLever || k == kBypassLever);
+        engrave (g, p, s.caption, leverNameBox (k, view), f, above || k == kSatLever ? J::centred : J::centredRight, p.ink, above ? "master" : "switch");
         solid ({ c.x - geo::kLeverHalfW, c.y - geo::kLeverHalfH, 2.0f * geo::kLeverHalfW, 2.0f * geo::kLeverHalfH }, false, "lever");
         if (s.twoWay)
         {

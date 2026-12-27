@@ -6,7 +6,15 @@ namespace
 {
     constexpr int kMenuThemeSakura = 1, kMenuThemeDark = 2, kMenuScaleBase = 10;
     constexpr double kOverHoldMs = 1500.0;        // OVER stays lit this long after the output reached 0 dBFS
-    constexpr double kStaleMs = 250.0;            // no new audio for this long: the displays go to rest
+    constexpr double kStaleMs = 250.0;            // no new audio for this long: the displays go to rest ...
+    constexpr double kLongestGapMs = 2000.0;      // ... or, where it arrives in bursts further apart, for longer than those: up to this
+    constexpr int kHostBar = 80;                  // what a host puts above the window: its title bar, often a row of its own buttons
+
+    std::function<juce::Rectangle<int> (bool)>& screenForTesting()
+    {
+        static std::function<juce::Rectangle<int> (bool)> f;
+        return f;
+    }
 
     /** 2 -> "2", 0.05 -> "0.05", 1.5 -> "1.5" */
     juce::String num (double v)
@@ -26,6 +34,8 @@ namespace
     {
         return num (ms[0]) + " / " + num (ms[1]) + " / " + num (ms[2]) + " / " + num (ms[3]);
     }
+
+    juce::String percent (float scale) { return juce::String (juce::roundToInt (scale * 100.0f)) + " %"; }
 
     juce::String oneDecimal (float v)
     {
@@ -146,7 +156,7 @@ MainView::MainView (KohakuAudioProcessor& p) : proc (p)
                                            + ko (u8" dB). 올릴수록 저역이 두꺼워지고 배음이 늘어납니다 (더블클릭 = 0)"));
     setHint (*continuous[kMixKnob], ko (u8"MIX — 압축된 소리와 압축 전 소리를 섞습니다 (병렬 압축). 트랜스·증폭단 색은 그대로 (더블클릭 = 100 %)"));
     setHint (*continuous[kOutputKnob], ko (u8"OUTPUT — 최종 출력 레벨 (") + num (kOutputMinDb) + " ~ " + signedNum (kOutputMaxDb)
-                                            + ko (u8" dB). 더블클릭 = 0 dB, Ctrl+드래그 = 미세 조절"));
+                                            + ko (u8" dB). 더블클릭 = 0 dB, Shift나 Ctrl+드래그 = 미세 조절"));
 
     setHint (*levers[kCompInLever], ko (u8"COMPRESS IN — 컴프레서를 켜고 끕니다. 꺼도 트랜스·증폭단의 색은 남습니다"));
     setHint (*levers[kCompAttackLever], ko (u8"ATTACK — FAST 약 ") + num (kCompAttackNominalMs[0]) + ko (u8" ms / SLOW 약 ")
@@ -235,6 +245,30 @@ void MainView::layout()
         m->setLegendHeight (sizes.meterNumber / (view == ViewId::Simple ? geo::kSimpleMeterScale : 1.0f));
     }
 
+    // whose the names, the numbers and the frames engraved on the panel are
+    zones.clear();
+    auto zone = [&] (juce::Rectangle<float> r, juce::Component& control, const juce::AffineTransform& placed = {}) { zones.push_back ({ r.transformedBy (placed), &control }); };
+    for (int k = 0; k < kNumStepKnobs; ++k)
+        if (isSteppedShown (k, view))
+            zone (SteppedKnob::boundsFor (k).toFloat().getUnion (knobNameBox (steppedCentre (k))), *stepped[k], placeStepped (k, view));
+    for (int k = 0; k < kNumContKnobs; ++k)
+    {
+        const float r = continuousSpec (k).radius + 48.0f;       // the numbers of the scale too
+        zone (juce::Rectangle<float> (2.0f * r, 2.0f * r).withCentre (continuousCentre (k)).getUnion (knobNameBox (continuousCentre (k))), *continuous[k], placeContinuous (k, view));
+    }
+    for (int k = 0; k < kNumLevers; ++k)
+        if (isLeverShown (k, view))
+            zone (leverNameBox (k, view).getUnion (Lever::boundsFor (k).toFloat()), *levers[k], k == kBypassLever ? placeMasterLever (view) : juce::AffineTransform());
+    for (auto* m : { &grMeter, &vuMeter })
+        zone (meterWindow (m->isGainReduction()), *m, placeMeter (m->isGainReduction(), view));
+    zone (lampNameBox (true, view), overLamp, placeOverLamp (view));
+    if (view == ViewId::Full)
+    {
+        zone (lampNameBox (false, view), heatLamp);
+        zone (sectionTitleBox (false), *levers[kCompInLever]);
+        zone (sectionTitleBox (true), *levers[kLimInLever]);
+    }
+
     for (auto [b, where] : std::initializer_list<std::pair<juce::Button*, int>> { { &gearButton, kGearBox }, { &fullButton, kFullBox }, { &simpleButton, kSimpleBox },
                                                                                   { &redoButton, kRedoBox }, { &undoButton, kUndoBox }, { &copyButton, kCopyBox },
                                                                                   { &bButton, kBBox }, { &aButton, kABox } })
@@ -287,7 +321,7 @@ void MainView::changeListenerCallback (juce::ChangeBroadcaster*)
 {
     applyTheme();
     if (onScaleChanged && theme->getScale() != lastScale)
-        onScaleChanged (theme->getScale());
+        onScaleChanged();
     lastScale = theme->getScale();
     if (theme->getView() != view && ! isAnyKnobHeld())      // (a knob in the hand stays where it is: see tick)
         applyView();
@@ -317,7 +351,7 @@ void MainView::refreshButtons()
     const juce::String copyText = slot == 0 ? "Copy to B" : "Copy to A";
     if (copyButton.getButtonText() != copyText)
         copyButton.setButtonText (copyText);
-    setHint (copyButton, copyText + ko (u8" — 지금 설정을 ") + (slot == 0 ? "B" : "A") + ko (u8"에 그대로 복사합니다"));
+    setHint (copyButton, copyText + ko (u8" — 지금 설정을 ") + (slot == 0 ? "B" : "A") + ko (u8"에 그대로 복사합니다 (Undo로 되돌릴 수 있습니다)"));
 }
 
 //==============================================================================
@@ -439,8 +473,13 @@ juce::PopupMenu MainView::createSettingsMenu()
     m.addSeparator();
     m.addSectionHeader ("UI Scale");
     for (int i = 0; i < (int) std::size (kScales); ++i)
-        m.addItem (kMenuScaleBase + i, juce::String (juce::roundToInt (kScales[i] * 100.0f)) + " %", true,
-                   std::abs (theme->getScale() - kScales[i]) < 0.01f);
+    {
+        const bool chosen = std::abs (theme->getScale() - kScales[i]) < 0.01f;
+        auto text = percent (kScales[i]);
+        if (chosen && isShownSmaller())
+            text << ko (u8" (화면에 맞춰 ") << percent (shownScale) << ")";
+        m.addItem (kMenuScaleBase + i, text, true, chosen);
+    }
     m.addSeparator();
     m.addSectionHeader (versionLabel.getText());
     return m;
@@ -451,8 +490,14 @@ void MainView::settingsMenuChosen (int r)
     if (r == kMenuThemeSakura)      theme->setTheme (ThemeId::Sakura);
     else if (r == kMenuThemeDark)   theme->setTheme (ThemeId::Dark);
     else if (r >= kMenuScaleBase && r < kMenuScaleBase + (int) std::size (kScales))
+    {
         theme->setScale (kScales[r - kMenuScaleBase]);
+        if (onScaleChanged)       // (the scale it has already: measured again on the screen the window is on now)
+            onScaleChanged();
+    }
 }
+
+bool MainView::isShownSmaller() const { return shownScale < theme->getScale() - 0.004f; }
 
 juce::String MainView::defaultHint() const
 {
@@ -492,7 +537,7 @@ juce::String MainView::hintFor (juce::Component* c) const
             else
                 t << juce::String (juce::jmax (shownGr[0], shownGr[1]), 1) << " dB";
             if (juce::jmax (shownGr[0], shownGr[1]) >= 0.05f)
-                t << (shownLim > shownComp + 0.1f ? ko (u8" (LIMIT이 누르는 중)") : juce::String (" (COMPRESS)"));
+                t << (limiting ? ko (u8" (LIMIT이 누르는 중)") : juce::String (" (COMPRESS)"));
             return t;
         }
         if (x == &vuMeter)
@@ -507,6 +552,8 @@ juce::String MainView::hintFor (juce::Component* c) const
             return gainOffHint();
         if (x == levers[kLinkLever] && proc.isMonoLayout())
             return linkMonoHint();
+        if (x == &gearButton && isShownSmaller())
+            return ko (u8"설정(톱니) — 테마, 화면 배율. 고른 ") + percent (theme->getScale()) + ko (u8"는 이 화면보다 커서 ") + percent (shownScale) + ko (u8"로 보입니다");
         const auto& props = x->getProperties();
         if (props.contains ("hint"))
             return keyNames (props["hint"].toString(), mac);
@@ -514,10 +561,34 @@ juce::String MainView::hintFor (juce::Component* c) const
     return defaultHint();
 }
 
+juce::Component* MainView::controlAt (juce::Point<float> p) const
+{
+    juce::Component* nearest = nullptr;
+    float distance = 0.0f;
+    for (const auto& z : zones)
+    {
+        const float d = z.r.getCentre().getDistanceFrom (p);
+        if (z.r.contains (p) && (nearest == nullptr || d < distance))
+        {
+            nearest = z.control;
+            distance = d;
+        }
+    }
+    return nearest;
+}
+
+juce::String MainView::hintAt (juce::Point<float> p)
+{
+    auto* c = getComponentAt (p);
+    return hintFor (c == nullptr || c == this ? controlAt (p) : c);
+}
+
 void MainView::updateHint()
 {
     auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-    showHint (hintFor (under != nullptr && (under == this || isParentOf (under)) ? under : nullptr));
+    if (under == this)
+        under = controlAt (mouseAt);
+    showHint (hintFor (under != nullptr && isParentOf (under) ? under : nullptr));
 }
 
 void MainView::showHint (const juce::String& text)
@@ -538,14 +609,25 @@ void MainView::timerCallback()
 
 void MainView::tick (double now)
 {
-    // audio arrives in bursts: the displays take new readings only on new blocks, keep them between bursts,
-    // and go to rest once nothing has arrived for a while
+    if (! wasShown && getPeer() != nullptr)
+    {
+        wasShown = true;
+        if (onShown) onShown();
+    }
+
+    // audio arrives in bursts: the displays take new readings only on new blocks, keep them between bursts (large
+    // buffers, a host that works ahead: they can be further apart than a quarter of a second), and go to rest once
+    // nothing has arrived for longer than that
     const auto blocks = proc.blockCount.load();
     const bool fresh = blocks != lastBlocks;
     lastBlocks = blocks;
     if (fresh)
+    {
+        const double gap = now - lastFreshMs;
+        restAfterMs = gap > kLongestGapMs ? 0.0 : juce::jmax (1.5 * gap, 0.9 * restAfterMs);      // (longer: a pause, not a burst)
         lastFreshMs = now;
-    const bool stale = now - lastFreshMs >= kStaleMs;
+    }
+    const bool stale = now - lastFreshMs >= juce::jlimit (kStaleMs, kLongestGapMs, restAfterMs);
     const float dt = lastTickMs > 0.0 ? (float) juce::jlimit (0.0, 0.5, (now - lastTickMs) / 1000.0) : 0.0f;
     lastTickMs = now;
 
@@ -554,22 +636,22 @@ void MainView::tick (double now)
     const bool linked = levers[kLinkLever]->isUp();
     if (fresh || stale)
     {
-        for (int c = 0; c < 2; ++c)
-            shownGr[c] = stale || bypassed ? 0.0f : proc.grDb[c].load();
-        shownComp = stale || bypassed ? 0.0f : proc.compGrDb.load();
-        shownLim = stale || bypassed ? 0.0f : proc.limGrDb.load();
+        const bool working = ! stale && ! bypassed;
+        const float gr[2] { working ? proc.grDb[0].load() : 0.0f, working ? proc.grDb[1].load() : 0.0f };
+        const float comp = working ? proc.compGrDb.load() : 0.0f, lim = working ? proc.limGrDb.load() : 0.0f;
+        if (juce::jmax (comp, lim) >= 0.05f)
+            limiting = lim > comp + 0.1f;
         const float avg = stale ? 0.0f : juce::jmax (proc.outAvg[0].load(), proc.outAvg[1].load());
         if (fresh)
             proc.outAvgTaken.store (true);      // the next reading is the mean of the audio from now on
-        const float u = juce::jmin (1.04f, kVuScale * avg);
-        shownVu = u > 0.0f ? 3.0f + 20.0f * std::log10 (u) : -100.0f;
 
+        // (more than the scale has room for goes to the needles as it is: they are drawn at their stop, their numbers go on)
         const bool two = ! linked && ! mono;
-        grMeter.setTargets (grProportion (two ? shownGr[0] : juce::jmax (shownGr[0], shownGr[1])), grProportion (shownGr[1]), two);
-        vuMeter.setTargets (u, 0.0f, false);
+        grMeter.setTargets (grProportion (two ? gr[0] : juce::jmax (gr[0], gr[1])), grProportion (gr[1]), two);
+        vuMeter.setTargets (kVuScale * avg, 0.0f, false);
 
-        compLamp.setTarget (bypassed ? 0.0f : Lamp::sectionTarget (shownComp));
-        limLamp.setTarget (bypassed ? 0.0f : Lamp::sectionTarget (shownLim));
+        compLamp.setTarget (Lamp::sectionTarget (comp));
+        limLamp.setTarget (Lamp::sectionTarget (lim));
         if (fresh)
         {
             const float heat = proc.heatDb.exchange (-120.0f);
@@ -582,12 +664,16 @@ void MainView::tick (double now)
             heatLamp.setTarget (0.0f);
         }
     }
-    overLamp.setTarget (! bypassed && now < overUntilMs ? 1.0f : 0.0f);
+    overLamp.setTarget (now < overUntilMs ? 1.0f : 0.0f);       // (what leaves the plug-in, also when it is bypassed)
 
     for (auto* l : { &compLamp, &limLamp, &heatLamp, &overLamp })
         l->tick (dt);
     grMeter.tick (dt);
     vuMeter.tick (dt);
+    for (int c = 0; c < 2; ++c)
+        shownGr[c] = grFromProportion (grMeter.getNeedle (grMeter.hasTwoNeedles() ? c : 0));
+    const float vu = vuMeter.getNeedle (0);
+    shownVu = vu > 0.0f ? 3.0f + 20.0f * std::log10 (vu) : -100.0f;
     for (auto* k : stepped)
         k->tick (dt);
 
@@ -630,20 +716,49 @@ KohakuAudioProcessorEditor::KohakuAudioProcessorEditor (KohakuAudioProcessor& p)
 {
     setLookAndFeel (&lnf);
     addAndMakeVisible (view);
-    view.onScaleChanged = [this] (float s) { applyScale (s); };
+    view.onScaleChanged = view.onShown = [this] { fitToScreen(); };
     setResizable (false, false);        // the size is the UI scale setting (gear button)
-    applyScale (theme->getScale());
+    fitToScreen();
 }
 
 KohakuAudioProcessorEditor::~KohakuAudioProcessorEditor()
 {
     view.onScaleChanged = nullptr;
+    view.onShown = nullptr;
     setLookAndFeel (nullptr);
 }
 
-void KohakuAudioProcessorEditor::applyScale (float s)
+float KohakuAudioProcessorEditor::fittingScale (float chosen, juce::Rectangle<int> screen) noexcept
 {
-    scale = juce::jlimit (0.75f, 2.0f, s);
+    if (screen.isEmpty())
+        return chosen;
+    const int height = juce::jmin (screen.getWidth() * geo::kHeight / geo::kWidth, screen.getHeight() - kHostBar);
+    return juce::jmin (chosen, juce::jmax (0.5f, (float) height / (float) geo::kHeight));
+}
+
+void KohakuAudioProcessorEditor::setScreenForTesting (std::function<juce::Rectangle<int> (bool)> f) { screenForTesting() = std::move (f); }
+
+// The screen the window is on; before it has one, the screen with the mouse: that is where it is being opened.
+juce::Rectangle<int> KohakuAudioProcessorEditor::screenArea() const
+{
+    const bool shown = getPeer() != nullptr;
+    if (screenForTesting())
+        return screenForTesting() (shown);
+    const auto& displays = juce::Desktop::getInstance().getDisplays();
+    const auto here = getScreenBounds();
+    const auto* d = shown ? displays.getDisplayForRect (here) : nullptr;
+    if (d == nullptr || ! d->logicalBounds.intersects (here.toFloat()))
+        d = displays.getDisplayForPoint (juce::Desktop::getMousePosition());
+    if (d == nullptr)
+        d = displays.getPrimaryDisplay();
+    return d != nullptr ? d->userBounds.toNearestInt() : juce::Rectangle<int>();
+}
+
+// The chosen scale stays what it is, also in the settings file; it counts again on a screen with room for it.
+void KohakuAudioProcessorEditor::fitToScreen()
+{
+    scale = fittingScale (theme->getScale(), screenArea());
+    view.setShownScale (scale);
     view.setTransform (juce::AffineTransform::scale (scale));
     setSize (juce::roundToInt ((float) geo::kWidth * scale), juce::roundToInt ((float) geo::kHeight * scale));
     view.setBounds (0, 0, geo::kWidth, geo::kHeight);

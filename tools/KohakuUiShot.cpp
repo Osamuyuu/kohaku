@@ -136,6 +136,7 @@ static int brandHits (const String& text)
 }
 
 static int copyAndTypedValueTests();     // at the end of this file
+static int mouseDisplayAndScreenTests();
 
 int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
 {
@@ -162,6 +163,8 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     testRoot.createDirectory();
     const File testSettings = testRoot.getChildFile ("Kohaku.settings");
     ThemeManager::setSettingsFileForTesting (testSettings);
+    // ... and the size of this computer's screen makes no difference (U35 has screens of its own)
+    KohakuAudioProcessorEditor::setScreenForTesting ([] (bool) { return Rectangle<int>(); });
 
     const double sr = 48000.0;
     const int block = 512;
@@ -743,7 +746,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     GestureCounter gestures;
     for (auto* p : proc->getParameters())
         p->addListener (&gestures);
-    std::unique_ptr<AudioProcessorEditor> edOwner (proc->createEditorIfNeeded());
+    std::unique_ptr<AudioProcessorEditor> edOwner (proc->createEditorAndMakeActive());
     auto* ed = dynamic_cast<KohakuAudioProcessorEditor*> (edOwner.get());
     auto* view = &ed->getView();
     view->useManualClockForTesting();
@@ -1001,7 +1004,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         h.add (ko (u8"GR — 지금 줄어든 양: L 13.2 dB · R 12.9 dB (LIMIT이 누르는 중)"));
         h.add (ko (u8"OUT — 출력 VU: -20 VU 아래 (0 VU = -18 dBFS = +4 dBu)"));
         h.add (ko (u8"OUT — 출력 VU: -14.5 VU (0 VU = -18 dBFS = +4 dBu)"));
-        h.add (ko (u8"Copy to A — 지금 설정을 A에 그대로 복사합니다"));
+        h.add (ko (u8"Copy to A — 지금 설정을 A에 그대로 복사합니다 (Undo로 되돌릴 수 있습니다)"));
         return h;
     };
     {
@@ -1389,7 +1392,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             auto pm = std::make_unique<KohakuAudioProcessor>();
             pm->setPlayConfigDetails (1, 1, sr, block);
             pm->prepareToPlay (sr, block);
-            std::unique_ptr<AudioProcessorEditor> em (pm->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> em (pm->createEditorAndMakeActive());
             auto& vm = dynamic_cast<KohakuAudioProcessorEditor*> (em.get())->getView();
             vm.useManualClockForTesting();
             vm.tick (1000.0);
@@ -1449,7 +1452,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             for (int k = 0; k < 20; ++k)
                 tone (0.9f);
             check1 ("U6 the output was over 0 dBFS before the window opened (" + String (po->outPeak.load(), 2) + ")", po->outPeak.load() > 1.0f);
-            std::unique_ptr<AudioProcessorEditor> eo (po->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> eo (po->createEditorAndMakeActive());
             auto& vo = dynamic_cast<KohakuAudioProcessorEditor*> (eo.get())->getView();
             vo.useManualClockForTesting();
             for (int k = 1; k <= 3; ++k)
@@ -1529,7 +1532,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             for (double f : { 50.0, 100.0 })
             {
                 auto pv = makeProc (blk, [&] (KohakuAudioProcessor& q) { setRaw (q, pid::bypass, 1.0f); });
-                std::unique_ptr<AudioProcessorEditor> ev (pv->createEditorIfNeeded());
+                std::unique_ptr<AudioProcessorEditor> ev (pv->createEditorAndMakeActive());
                 auto& vv = dynamic_cast<KohakuAudioProcessorEditor*> (ev.get())->getView();
                 vv.useManualClockForTesting();
                 AudioBuffer<float> b (2, blk);
@@ -1800,7 +1803,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             ph->apvts.getParameter (pid::compThresh)->addListener (&threshGestures);
             HostListener host;
             ph->addListener (&host);
-            std::unique_ptr<AudioProcessorEditor> eh (ph->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> eh (ph->createEditorAndMakeActive());
             auto& vh = dynamic_cast<KohakuAudioProcessorEditor*> (eh.get())->getView();
             vh.useManualClockForTesting();
             auto getH = [&] (const String& id) { auto* prm = ph->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
@@ -1852,7 +1855,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // the host moving the very control a step belongs to, after that step was undone: the step is not found again
         {
             auto pa = makeProc (block, nullptr);
-            std::unique_ptr<AudioProcessorEditor> ea (pa->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> ea (pa->createEditorAndMakeActive());
             auto& va = dynamic_cast<KohakuAudioProcessorEditor*> (ea.get())->getView();
             va.useManualClockForTesting();
             auto getA = [&] (const String& id) { auto* prm = pa->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
@@ -1899,7 +1902,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // in between: after an A / B switch or a Redo it is a step of its own (a new instance each)
         {
             auto p4 = makeProc (block, nullptr);
-            std::unique_ptr<AudioProcessorEditor> e4 (p4->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> e4 (p4->createEditorAndMakeActive());
             auto& v4 = dynamic_cast<KohakuAudioProcessorEditor*> (e4.get())->getView();
             v4.useManualClockForTesting();
             auto mix4 = [&] { auto* prm = p4->apvts.getParameter (pid::mix); return prm->convertFrom0to1 (prm->getValue()); };
@@ -1923,7 +1926,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         }
         {
             auto p5 = makeProc (block, nullptr);
-            std::unique_ptr<AudioProcessorEditor> e5 (p5->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> e5 (p5->createEditorAndMakeActive());
             auto& v5 = dynamic_cast<KohakuAudioProcessorEditor*> (e5.get())->getView();
             v5.useManualClockForTesting();
             auto mix5 = [&] { auto* prm = p5->apvts.getParameter (pid::mix); return prm->convertFrom0to1 (prm->getValue()); };
@@ -1946,7 +1949,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     // ================================================================ U12 A / B (a new instance: B used for the first time)
     {
         auto p3 = makeProc (block, nullptr);
-        std::unique_ptr<AudioProcessorEditor> e3 (p3->createEditorIfNeeded());
+        std::unique_ptr<AudioProcessorEditor> e3 (p3->createEditorAndMakeActive());
         auto& v3 = dynamic_cast<KohakuAudioProcessorEditor*> (e3.get())->getView();
         v3.useManualClockForTesting();
         auto get3 = [&] (const String& id) { auto* prm = p3->apvts.getParameter (id); return prm->convertFrom0to1 (prm->getValue()); };
@@ -1986,7 +1989,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (auto* prm : p2->getParameters())
             prm->addListener (&g2);
         {
-            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorAndMakeActive());
             auto& v2 = dynamic_cast<KohakuAudioProcessorEditor*> (e2.get())->getView();
             auto& kn = *v2.stepped[kThreshKnob];
             kn.mouseDown (mk (kn, kn.capCentre(), kn.capCentre(), 1, false, left));
@@ -2167,7 +2170,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         // a second plug-in in the same session, its window open too; and switching while audio runs changes no sample
         {
             auto p2 = makeProc (block, nullptr), p3 = makeProc (block, nullptr);
-            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorAndMakeActive());
             auto& v2 = dynamic_cast<KohakuAudioProcessorEditor*> (e2.get())->getView();
             v2.useManualClockForTesting();
             view->simpleButton.onClick();
@@ -2198,7 +2201,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         for (int i = 0; i < 6; ++i)
         {
             auto p2 = makeProc (block, nullptr);
-            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorAndMakeActive());
             auto& v2 = dynamic_cast<KohakuAudioProcessorEditor*> (e2.get())->getView();
             (i % 2 == 0 ? v2.simpleButton : v2.fullButton).onClick();
             p2->editorBeingDeleted (e2.get());
@@ -2528,7 +2531,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
             p2->setPlayConfigDetails (1, 1, sr, block);
             const bool set = p2->setBusesLayout (mono);
             p2->prepareToPlay (sr, block);
-            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorIfNeeded());
+            std::unique_ptr<AudioProcessorEditor> e2 (p2->createEditorAndMakeActive());
             auto& v2 = dynamic_cast<KohakuAudioProcessorEditor*> (e2.get())->getView();
             v2.useManualClockForTesting();
             setRaw (*p2, pid::link, 0.0f);
@@ -2666,7 +2669,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
         return kOther;
     };
     // the smallest size and the lowest contrast allowed at 100 % (sizes as a text program names them)
-    auto leastSize = [] (ViewId v, Kind k) { return k == kWords ? 15.0f : v == ViewId::Full ? (k == kName || k == kValue ? 14.0f : 13.0f) : (k == kName || k == kValue ? 18.0f : 14.0f); };
+    auto leastSize = [] (ViewId v, Kind k) { return k == kWords ? 15.0f : v == ViewId::Full ? (k == kName || k == kValue ? 14.0f : 13.0f) : (k == kValue ? 20.0f : k == kName ? 18.0f : 14.0f); };
     // cut off, squeezed, on top of each other, or not there at all
     auto wholeAndApart = [&] (const Measured& m, StringArray& problems)
     {
@@ -3044,6 +3047,7 @@ int main ([[maybe_unused]] int argc, [[maybe_unused]] char* argv[])
     proc->editorBeingDeleted (edOwner.get());
     edOwner.reset();
     fails += copyAndTypedValueTests();
+    fails += mouseDisplayAndScreenTests();
     // the settings the tests saved go with them
     ThemeManager::setSettingsFileForTesting ({});
     check1 ("the temp folder of the tests is gone", testRoot.getFileName().startsWith ("KohakuUiShot_") && testRoot.deleteRecursively() && ! testRoot.exists());
@@ -3343,7 +3347,7 @@ static int copyAndTypedValueTests()
     say ("typed values:");
     {
         auto p = makeProc();
-        std::unique_ptr<AudioProcessorEditor> e (p->createEditorIfNeeded());
+        std::unique_ptr<AudioProcessorEditor> e (p->createEditorAndMakeActive());
         auto& v = dynamic_cast<KohakuAudioProcessorEditor*> (e.get())->getView();
         v.useManualClockForTesting();
         // Copy in the window: Undo lights up with the click
@@ -3409,6 +3413,688 @@ static int copyAndTypedValueTests()
             check1 ("U4 the host asks what text without a number means for " + prm->getName (100) + ": what it is set to (" + prm->getCurrentValueAsText() + ")", same);
         }
         p->editorBeingDeleted (e.get());
+    }
+    return fails;
+}
+
+// ==================================================================== U29 to U36 the mouse, the displays, the screen
+/** JUCE sends this the mouse as it does a real window; nothing of it appears on the desktop. */
+struct MemoryPeer : ComponentPeer
+{
+    explicit MemoryPeer (Component& c) : ComponentPeer (c, 0) {}
+    void* getNativeHandle() const override                              { return nullptr; }
+    void setVisible (bool) override                                     {}
+    void setTitle (const String&) override                              {}
+    void setBounds (const Rectangle<int>& b, bool) override             { bounds = b; }
+    Rectangle<int> getBounds() const override                           { return bounds; }
+    Point<float> localToGlobal (Point<float> p) override                { return p + bounds.getPosition().toFloat(); }
+    Point<float> globalToLocal (Point<float> p) override                { return p - bounds.getPosition().toFloat(); }
+    using ComponentPeer::localToGlobal;
+    using ComponentPeer::globalToLocal;
+    void setMinimised (bool) override                                   {}
+    bool isMinimised() const override                                   { return false; }
+    bool isShowing() const override                                     { return true; }
+    void setFullScreen (bool) override                                  {}
+    bool isFullScreen() const override                                  { return false; }
+    void setIcon (const Image&) override                                {}
+    bool contains (Point<int> p, bool) const override                   { return bounds.withZeroOrigin().contains (p); }
+    OptionalBorderSize getFrameSizeIfPresent() const override           { return {}; }
+    BorderSize<int> getFrameSize() const override                       { return {}; }
+    bool setAlwaysOnTop (bool) override                                 { return true; }
+    void toFront (bool) override                                        {}
+    void toBehind (ComponentPeer*) override                             {}
+    bool isFocused() const override                                     { return false; }
+    void grabFocus() override                                           {}
+    void repaint (const Rectangle<int>&) override                       {}
+    void performAnyPendingRepaintsNow() override                        {}
+    void setAlpha (float) override                                      {}
+    StringArray getAvailableRenderingEngines() override                 { return { "none" }; }
+    void textInputRequired (Point<int>, TextInputTarget&) override      {}
+    Rectangle<int> bounds;
+};
+
+struct MemoryWindow : Component
+{
+    explicit MemoryWindow (Component& content)
+    {
+        setSize (content.getWidth(), content.getHeight());
+        addAndMakeVisible (content);
+        setVisible (true);
+        addToDesktop (0);
+    }
+    ~MemoryWindow() override { removeFromDesktop(); }
+    ComponentPeer* createNewPeer (const DesktopWindowOptions&) override { return new MemoryPeer (*this); }
+};
+
+/** "BvvE": what the host is told, in its order. */
+struct GestureLog : AudioProcessorParameter::Listener
+{
+    String text;
+    void parameterValueChanged (int, float) override { text << "v"; }
+    void parameterGestureChanged (int, bool starting) override { text << (starting ? "B" : "E"); }
+    String gestures() const { return text.retainCharacters ("BE"); }
+};
+
+/** One plug-in with its window, a mouse, and audio that arrives while the displays tick 60 times a second. */
+struct Rig
+{
+    explicit Rig (int blockSize = 512, std::function<void (KohakuAudioProcessor&)> setup = {})
+        : block (blockSize), proc (std::make_unique<KohakuAudioProcessor>())
+    {
+        proc->setPlayConfigDetails (2, 2, sr, block);
+        proc->setClockForTesting (fakeClock);
+        if (setup) setup (*proc);
+        proc->prepareToPlay (sr, block);
+        for (auto* p : proc->getParameters())
+            p->addListener (&log);
+        editor.reset (proc->createEditorAndMakeActive());
+        view = &dynamic_cast<KohakuAudioProcessorEditor*> (editor.get())->getView();
+        view->useManualClockForTesting();
+        for (auto* k : view->stepped)
+            k->setAnimationForTesting (false);
+        window = std::make_unique<MemoryWindow> (*editor);
+        view->tick (nowMs);
+    }
+    ~Rig()
+    {
+        ModifierKeys::currentModifiers = ModifierKeys();
+        window.reset();
+        proc->editorBeingDeleted (editor.get());
+        editor.reset();
+        for (auto* p : proc->getParameters())
+            p->removeListener (&log);
+    }
+
+    static constexpr int left = ModifierKeys::leftButtonModifier, right = ModifierKeys::rightButtonModifier, middle = ModifierKeys::middleButtonModifier;
+
+    /** The mouse is at `at` (in c), with these buttons and keys. */
+    void mouse (Component& c, Point<float> at, int mods, int afterMs = 10)
+    {
+        wait (afterMs);
+        ModifierKeys::currentModifiers = ModifierKeys (mods);
+        window->getPeer()->handleMouseEvent (MouseInputSource::InputSourceType::mouse, window->getLocalPoint (&c, at), ModifierKeys (mods), 0.0f, 0.0f, mouseMs);
+    }
+    void click (Component& c, Point<float> at, int button = left, int keys = 0, int afterMs = 1000)
+    {
+        mouse (c, at, keys, afterMs);
+        mouse (c, at, button | keys);
+        mouse (c, at, keys);
+    }
+    void doubleClick (Component& c, Point<float> at, int button = left)
+    {
+        click (c, at, button);
+        mouse (c, at, button, 60);
+        mouse (c, at, 0);
+    }
+    void drag (Component& c, Point<float> at, Point<float> by, int button = left, int keys = 0)
+    {
+        mouse (c, at, keys, 1000);
+        mouse (c, at, button | keys);
+        for (int k = 1; k <= 8; ++k)
+            mouse (c, at + by * ((float) k / 8.0f), button | keys);
+        mouse (c, at + by, keys);
+    }
+    /** Wheel messages of so many units each (120 = a notch), as JUCE hands them on from Windows. */
+    void wheel (Component& c, Point<float> at, int units, int count = 1, int mods = 0, int everyMs = 5)
+    {
+        MouseWheelDetails w;
+        w.deltaX = 0.0f;
+        w.deltaY = 0.5f * (float) units / 256.0f;
+        w.isReversed = w.isSmooth = w.isInertial = false;
+        ModifierKeys::currentModifiers = ModifierKeys (mods);
+        for (int k = 0; k < count; ++k)
+        {
+            wait (everyMs);
+            window->getPeer()->handleMouseWheel (MouseInputSource::InputSourceType::mouse, window->getLocalPoint (&c, at), mouseMs, w);
+        }
+    }
+    void wait (int ms) { mouseMs += ms; fakeMs += (uint32) ms; }
+
+    float get (const String& id) { auto* p = proc->apvts.getParameter (id); return p->convertFrom0to1 (p->getValue()); }
+    void set (const String& id, float plain) { auto* p = proc->apvts.getParameter (id); p->setValueNotifyingHost (p->convertTo0to1 (plain)); }
+
+    /** `seconds` of sound; after every tick `then` is called with the time in ms. */
+    void play (double seconds, const std::function<float (int64)>& sound, const std::function<void (double)>& then = {})
+    {
+        AudioBuffer<float> b (2, block);
+        MidiBuffer m;
+        const double end = nowMs + 1000.0 * seconds;
+        while (nowMs < end)
+        {
+            nowMs += 1000.0 / 60.0;
+            while ((double) (pos + block) * 1000.0 / sr <= nowMs - 1000.0)
+            {
+                for (int i = 0; i < block; ++i)
+                {
+                    const float s = sound (pos + i);
+                    b.setSample (0, i, s);
+                    b.setSample (1, i, s);
+                }
+                fakeMs += (uint32) (1000 * block / (int) sr);
+                proc->processBlock (b, m);
+                pos += block;
+            }
+            view->tick (nowMs);
+            if (then) then (nowMs);
+        }
+    }
+
+    static constexpr double sr = 48000.0;
+    int block;
+    std::unique_ptr<KohakuAudioProcessor> proc;
+    std::unique_ptr<AudioProcessorEditor> editor;
+    std::unique_ptr<MemoryWindow> window;
+    MainView* view = nullptr;
+    GestureLog log;
+    double nowMs = 1000.0;
+    int64 mouseMs = 1000000, pos = 0;
+};
+
+/** Returns the number of failed checks. Uses the temp settings main() has set. */
+static int mouseDisplayAndScreenTests()
+{
+    int fails = 0;
+    auto check1 = [&] (const String& what, bool ok)
+    {
+        if (! ok) ++fails;
+        say (String (ok ? "  PASS " : "  FAIL ") + what);
+    };
+    auto check = [&] (const String& what, float got, float want, float tol, int decimals = 3)
+    {
+        check1 (what + ": got " + String (got, decimals) + ", want " + String (want, decimals), std::abs (got - want) <= tol);
+    };
+    auto checkText = [&] (const String& what, const String& got, const String& want)
+    {
+        check1 (what + ": '" + got + "'" + (got == want ? String() : ", want '" + want + "'"), got == want);
+    };
+    const SharedResourcePointer<ThemeManager> settings;     // (held: no window of this part is open all the time)
+    auto& theme = *settings;
+    theme.setTheme (ThemeId::Sakura);
+    theme.setScale (1.0f);
+    theme.setView (ViewId::Full);
+    auto centreOf = [] (Component& c) { return c.getLocalBounds().toFloat().getCentre(); };
+    auto sine = [] (double hz, double db)
+    {
+        const double amp = std::pow (10.0, db / 20.0), w = MathConstants<double>::twoPi * hz / Rig::sr;
+        return [amp, w] (int64 i) { return (float) (amp * std::sin (w * (double) i)); };
+    };
+    // the number a meter's hint shows
+    auto reading = [] (const String& hint) { return hint.fromFirstOccurrenceOf (": ", false, false).getFloatValue(); };
+
+    // ================================================================ U29 only the left button moves anything
+    say ("the mouse:");
+    {
+        Rig r;
+        auto& v = *r.view;
+        struct Place { String name; Component* c; Point<float> at; };
+        std::vector<Place> places;
+        for (auto* k : v.stepped)
+        {
+            const auto name = steppedSpec (k->getKnob()).caption + (k->getKnob() >= kLevelKnob ? " (LIMIT)" : "");
+            places.push_back ({ name + " cap", k, k->capCentre() });
+            places.push_back ({ name + " first number", k, k->labelCentre (0) });
+            places.push_back ({ name + " third dot", k, k->dotCentre (2) });
+        }
+        for (int k = 0; k < kNumContKnobs; ++k)
+            places.push_back ({ continuousSpec (k).caption + " knob", v.continuous[k], centreOf (*v.continuous[k]) });
+        for (int k = 0; k < kNumLevers; ++k)
+        {
+            places.push_back ({ "lever " + leverSpec (k).caption, v.levers[k], v.levers[k]->leverCentre() });
+            if (leverSpec (k).twoWay)
+                for (bool fast : { true, false })
+                    places.push_back ({ String ("ATTACK ") + (fast ? "FAST" : "SLOW"), v.levers[k], v.levers[k]->labelCentre (fast) });
+        }
+        for (int k = 0; k < kNumStepKnobs + kNumContKnobs; ++k)
+            places.push_back ({ "value " + v.wells[k]->getText(), v.wells[k], centreOf (*v.wells[k]) });
+        for (auto* b : std::initializer_list<Button*> { &v.aButton, &v.bButton, &v.copyButton, &v.undoButton, &v.redoButton, &v.simpleButton, &v.fullButton })
+            places.push_back ({ b->getButtonText(), b, centreOf (*b) });
+        // something to undo and something to redo; the active slot is A, B is in use and different
+        r.click (v.bButton, centreOf (v.bButton));
+        r.wheel (*v.continuous[kMixKnob], centreOf (*v.continuous[kMixKnob]), -120);
+        r.click (v.aButton, centreOf (v.aButton));
+        r.wait (1000);
+        r.wheel (*v.continuous[kDriveKnob], centreOf (*v.continuous[kDriveKnob]), 120);
+        r.wait (1000);
+        r.wheel (*v.continuous[kDriveKnob], centreOf (*v.continuous[kDriveKnob]), 120);
+        r.click (v.undoButton, centreOf (v.undoButton));
+        check1 ("U29 (the left button and the wheel arrive: A, Undo and Redo lit)", v.aButton.getToggleState() && v.undoButton.isEnabled() && v.redoButton.isEnabled());
+        auto state = [&]
+        {
+            MemoryBlock mb;
+            r.proc->getStateInformation (mb);
+            String s = mb.toBase64Encoding();
+            s << (int) theme.getView() << (int) v.undoButton.isEnabled() << (int) v.redoButton.isEnabled();
+            for (auto* w : v.wells)
+                s << (int) w->isBeingEdited();
+            return s;
+        };
+        for (int button : { Rig::right, Rig::middle })
+        {
+            StringArray moved;
+            for (const auto& pl : places)
+            {
+                const auto before = state();
+                r.log.text.clear();
+                r.click (*pl.c, pl.at, button);
+                r.doubleClick (*pl.c, pl.at, button);
+                r.drag (*pl.c, pl.at, { 0.0f, -40.0f }, button);
+                r.drag (*pl.c, pl.at, { 1.0f, 0.0f }, button);
+                if (state() != before || r.log.text.isNotEmpty())
+                    moved.add (pl.name);
+                for (auto* w : v.wells)
+                    w->hideEditor (true);
+                theme.setView (ViewId::Full);
+            }
+            check1 (String ("U29 ") + (button == Rig::right ? "right" : "middle") + " click, double click and drag on " + String ((int) places.size())
+                        + " places: nothing changes, the host is told nothing" + (moved.isEmpty() ? String() : "; changed by: " + moved.joinIntoString (", ")), moved.isEmpty());
+        }
+        // both buttons: a right click in the middle of a drag with the left one does not end it, nor leave a gesture open
+        auto& th = *v.stepped[kThreshKnob];
+        r.set (pid::compThresh, 5.0f);
+        r.log.text.clear();
+        const auto c = th.capCentre();
+        r.mouse (th, c, 0, 1000);
+        r.mouse (th, c, Rig::left);
+        r.mouse (th, c + Point<float> (0.0f, -30.0f), Rig::left);
+        r.mouse (th, c + Point<float> (0.0f, -30.0f), Rig::left | Rig::right);
+        r.mouse (th, c + Point<float> (0.0f, -30.0f), Rig::right);
+        r.mouse (th, c + Point<float> (0.0f, -30.0f), 0);
+        checkText ("U29 dragged with the left button, the right one pressed on the way: one gesture", r.log.gestures(), "BE");
+    }
+
+    // ================================================================ U30 the wheel
+    {
+        Rig r;
+        auto& v = *r.view;
+        std::vector<std::pair<String, Component*>> knobs;
+        for (auto* k : v.stepped)
+            knobs.push_back ({ steppedSpec (k->getKnob()).paramID, k });
+        for (int k = 0; k < kNumContKnobs; ++k)
+            knobs.push_back ({ continuousSpec (k).paramID, v.continuous[k] });
+        StringArray moved, notOne;
+        for (auto& [id, c] : knobs)
+        {
+            auto* prm = r.proc->apvts.getParameter (id);
+            prm->setValueNotifyingHost (0.4f);
+            const auto at = dynamic_cast<SteppedKnob*> (c) != nullptr ? static_cast<SteppedKnob*> (c)->capCentre() : centreOf (*c);
+            r.log.text.clear();
+            r.mouse (*c, at, 0, 1000);
+            r.mouse (*c, at, Rig::left);
+            r.mouse (*c, at + Point<float> (0.0f, -30.0f), Rig::left);
+            const float before = prm->getValue();
+            r.wheel (*c, at + Point<float> (0.0f, -30.0f), 120, 2, Rig::left);
+            r.wheel (*c, at + Point<float> (0.0f, -30.0f), -40, 7, Rig::left);
+            if (prm->getValue() != before)
+                moved.add (prm->getName (40));
+            r.mouse (*c, at + Point<float> (0.0f, -31.0f), Rig::left);
+            r.mouse (*c, at + Point<float> (0.0f, -31.0f), 0);
+            if (r.log.gestures() != "BE")
+                notOne.add (prm->getName (40) + " " + r.log.gestures());
+        }
+        check1 ("U30 the wheel turned while a knob is dragged moves nothing (" + String ((int) knobs.size()) + " knobs)" + (moved.isEmpty() ? String() : ": " + moved.joinIntoString (", ")), moved.isEmpty());
+        check1 ("U30 ... and the host sees one gesture, begun and ended once" + (notOne.isEmpty() ? String() : ": " + notOne.joinIntoString (", ")), notOne.isEmpty());
+
+        // a notch in one message, in three, in 120 (a fine wheel, a precision touchpad); several in the same millisecond
+        for (int k = 0; k < kNumContKnobs; ++k)
+        {
+            auto& kn = *v.continuous[k];
+            auto* prm = kn.getParameter();
+            const float range = prm->getNormalisableRange().end - prm->getNormalisableRange().start, step = prm->getNormalisableRange().interval;
+            auto turned = [&] (int units, int count, int everyMs)
+            {
+                r.wait (2000);
+                prm->setValueNotifyingHost (0.5f);
+                const float from = prm->convertFrom0to1 (prm->getValue());
+                r.wheel (kn, centreOf (kn), units, count, 0, everyMs);
+                return prm->convertFrom0to1 (prm->getValue()) - from;
+            };
+            const float notch = 0.15f * 0.234375f * range;         // what one notch of an ordinary wheel has always been
+            for (int sign : { 1, -1 })
+            {
+                const String nm = "U30 " + continuousSpec (k).caption + (sign > 0 ? " up" : " down");
+                check (nm + ": one notch in one message", turned (120 * sign, 1, 5), (float) sign * notch, 0.51f * step);
+                check (nm + ": ... in 3 of 40", turned (40 * sign, 3, 5), (float) sign * notch, 0.51f * step);
+                check (nm + ": ... in 120 of 1", turned (sign, 120, 5), (float) sign * notch, 0.51f * step);
+                check (nm + ": ... in 15 of 8, all in the same millisecond", turned (8 * sign, 15, 0), (float) sign * notch, 0.51f * step);
+            }
+            check ("U30 " + continuousSpec (k).caption + ": half a notch up", turned (20, 3, 5), 0.5f * notch, 0.51f * step);
+            r.wheel (kn, centreOf (kn), -20, 3);
+            check ("U30 " + continuousSpec (k).caption + ": ... down again: where it was", prm->convertFrom0to1 (prm->getValue()), prm->convertFrom0to1 (0.5f), 0.51f * step);
+        }
+        // a run of notches is one Undo step, a pause of 0.7 s ends it
+        auto& mix = *v.continuous[kMixKnob];
+        r.set (pid::mix, 100.0f);
+        r.wait (2000);
+        r.wheel (mix, centreOf (mix), -120, 4, 0, 150);
+        const float first = r.get (pid::mix);
+        r.wait (700);
+        r.wheel (mix, centreOf (mix), -120, 3, 0, 150);
+        const float second = r.get (pid::mix);
+        r.proc->undo();
+        const float back1 = r.get (pid::mix);
+        r.proc->undo();
+        check1 ("U30 4 notches, 0.7 s, 3 notches (100 -> " + String (first, 1) + " -> " + String (second, 1) + "): two Undo steps (" + String (back1, 1) + ", " + String (r.get (pid::mix), 1) + ")",
+                second < first && first < 100.0f && back1 == first && r.get (pid::mix) == 100.0f);
+    }
+
+    // ================================================================ U31 Ctrl, Cmd or Shift: finer
+    {
+        Rig r;
+        auto& v = *r.view;
+        struct Key { const char* name; int mods; };
+        for (const auto& key : { Key { "Ctrl", ModifierKeys::ctrlModifier }, Key { "Cmd", ModifierKeys::commandModifier }, Key { "Shift", ModifierKeys::shiftModifier } })
+        {
+            for (int k = 0; k < kNumContKnobs; ++k)
+            {
+                auto& kn = *v.continuous[k];
+                auto* prm = kn.getParameter();
+                prm->setValueNotifyingHost (0.3f);
+                const float from = prm->getValue();
+                r.drag (kn, centreOf (kn), { 0.0f, -40.0f }, Rig::left, key.mods);
+                check (String ("U31 ") + key.name + " + drag on " + continuousSpec (k).caption + ", 40 px: a tenth of 40 / 250", prm->getValue() - from, 0.016f, 0.004f);
+                r.wait (2000);
+                prm->setValueNotifyingHost (0.3f);
+                r.wheel (kn, centreOf (kn), 120, 10, key.mods);
+                check (String ("U31 ") + key.name + " + wheel, ten notches: one", prm->getValue() - from, 0.15f * 0.234375f, 0.004f);
+            }
+            StringArray wrong;
+            for (auto* k : v.stepped)
+            {
+                auto* prm = k->getParameter();
+                auto moved = [&] (int keys)
+                {
+                    prm->setValueNotifyingHost (0.0f);
+                    r.drag (*k, k->capCentre(), { 0.0f, -3.5f * SteppedKnob::pixelsPerStep (k->getNumPositions()) }, Rig::left, keys);
+                    return k->getIndex();
+                };
+                if (moved (0) != 3 || moved (key.mods) != 1)
+                    wrong.add (steppedSpec (k->getKnob()).caption);
+            }
+            check1 (String ("U31 ") + key.name + " + drag on the stepped knobs: one position where it is three without" + (wrong.isEmpty() ? String() : ": not " + wrong.joinIntoString (", ")), wrong.isEmpty());
+        }
+        ModifierKeys::currentModifiers = ModifierKeys();
+    }
+
+    // ================================================================ U32 the displays
+    say ("the displays:");
+    {
+        // the number is the reading, also above the end of the scale
+        Rig r (512, [] (KohakuAudioProcessor& p) { p.apvts.getParameter (pid::bypass)->setValueNotifyingHost (1.0f); });
+        for (auto [db, vu] : { std::pair<double, float> { -21.0, -3.0f }, { -15.0, 3.0f }, { -14.0, 4.0f }, { -6.0, 12.0f }, { 0.0, 18.0f } })
+        {
+            r.play (2.0, sine (997.0, db));
+            const auto hint = r.view->hintFor (&r.view->vuMeter);
+            check ("U32 a sine of " + String (db, 0) + " dBFS: '" + hint.upToFirstOccurrenceOf (" (", false, false) + "'", reading (hint), vu, 0.05f, 1);
+        }
+        check ("U32 ... the needle at its stop", r.view->vuMeter.getAngleDeg (0), needleDeg (1.04f), 0.01f, 1);
+    }
+    {
+        // ... and the needle's own: speech-like sound with pauses, blocks of 256
+        Rig r (256, [] (KohakuAudioProcessor& p) { p.apvts.getParameter (pid::compThresh)->setValueNotifyingHost (0.2f); });
+        Random rng (11);
+        double ph = 0.0;
+        auto speech = [&] (int64 i)
+        {
+            const double t = (double) i / Rig::sr, syllable = std::pow (0.5 - 0.5 * std::cos (MathConstants<double>::twoPi * 3.7 * t), 2.0);
+            ph += MathConstants<double>::twoPi * (170.0 + 40.0 * std::sin (2.1 * t)) / Rig::sr;
+            const bool pause = std::fmod (t, 2.5) > 1.9;
+            return (float) ((pause ? 0.002 : 0.35 * syllable) * (std::sin (ph) + 0.6 * std::sin (2.0 * ph) + 0.4 * std::sin (3.0 * ph) + 0.3 * (rng.nextDouble() - 0.5)));
+        };
+        float vuOff = 0.0f, grOff = 0.0f, vuStep = 0.0f, last = -100.0f;
+        int vuTicks = 0, grTicks = 0;
+        r.play (12.0, speech, [&] (double)
+        {
+            const float x = r.view->vuMeter.getNeedle (0), needle = x > 0.0f ? 3.0f + 20.0f * std::log10 (x) : -100.0f;
+            const auto hint = r.view->hintFor (&r.view->vuMeter);
+            const float number = hint.contains (ko (u8"아래")) ? -100.0f : reading (hint);
+            if (needle > -19.9f && needle < 3.0f)
+            {
+                ++vuTicks;
+                vuOff = jmax (vuOff, std::abs (number - needle));
+                if (last > -19.9f && number > -19.9f)
+                    vuStep = jmax (vuStep, std::abs (number - last));
+            }
+            last = number;
+            const float g = 2.0f * (std::pow (11.0f, r.view->grMeter.getNeedle (0)) - 1.0f);
+            if (g > 0.0f && g < 20.0f)
+            {
+                ++grTicks;
+                grOff = jmax (grOff, std::abs (reading (r.view->hintFor (&r.view->grMeter)) - g));
+            }
+        });
+        check1 ("U32 speech: the OUT number against its needle, " + String (vuTicks) + " ticks: at most " + String (vuOff, 2) + " dB apart (0.3; largest change from tick to tick " + String (vuStep, 1) + " dB)",
+                vuTicks > 300 && vuOff <= 0.3f);
+        check1 ("U32 speech: the GR number against its needle, " + String (grTicks) + " ticks: at most " + String (grOff, 2) + " dB apart (0.3)", grTicks > 300 && grOff <= 0.3f);
+    }
+    {
+        // audio that arrives in bursts further apart than the displays wait for before they go to rest
+        for (int blk : { 16384, 48000 })
+        {
+            Rig r (blk, [] (KohakuAudioProcessor& p) { p.apvts.getParameter (pid::compThresh)->setValueNotifyingHost (0.1f); });
+            const auto tone = sine (440.0, -12.0);
+            r.play (7.0, tone);
+            float lo[2] { 1000.0f, 1000.0f }, hi[2] { -1000.0f, -1000.0f };
+            r.play (6.0, tone, [&] (double)
+            {
+                int k = 0;
+                for (auto* m : { &r.view->grMeter, &r.view->vuMeter })
+                {
+                    lo[k] = jmin (lo[k], m->getAngleDeg (0));
+                    hi[k] = jmax (hi[k], m->getAngleDeg (0));
+                    ++k;
+                }
+            });
+            const String nm = "U32 a steady tone, a block every " + String (roundToInt (1000.0 * blk / Rig::sr)) + " ms: ";
+            check1 (nm + "the GR needle stays at " + String (hi[0], 1) + " deg (swing " + String (hi[0] - lo[0], 2) + ")", hi[0] > -30.0f && hi[0] - lo[0] <= 1.0f);
+            check1 (nm + "the VU needle at " + String (hi[1], 1) + " deg (swing " + String (hi[1] - lo[1], 2) + ")", hi[1] > -30.0f && hi[1] - lo[1] <= 1.0f);
+            // ... and it still rests once nothing comes any more
+            for (int k = 0; k < 60 * 5; ++k)
+                r.view->tick (r.nowMs += 1000.0 / 60.0);
+            check1 (nm + "stopped for 5 s: both at rest", r.view->grMeter.getNeedle (0) == 0.0f && r.view->vuMeter.getNeedle (0) == 0.0f);
+        }
+        // after a pause the ordinary quarter of a second counts again
+        Rig r (512);
+        const auto tone = sine (440.0, -12.0);
+        r.play (1.0, tone);
+        for (int k = 0; k < 60 * 3; ++k)
+            r.view->tick (r.nowMs += 1000.0 / 60.0);
+        r.pos = (int64) ((r.nowMs - 1000.0) * Rig::sr / 1000.0);
+        r.play (1.0, tone);
+        const float playing = r.view->vuMeter.getNeedle (0);
+        for (int k = 0; k < 60; ++k)
+            r.view->tick (r.nowMs += 1000.0 / 60.0);
+        check1 ("U32 played, 3 s of nothing, played, 1 s of nothing: the needle down from " + String (playing, 2) + " to " + String (r.view->vuMeter.getNeedle (0), 3),
+                playing > 0.3f && r.view->vuMeter.getNeedle (0) < 0.02f);
+    }
+    {
+        // OVER says what the output does, bypassed or not
+        Rig r (512, [] (KohakuAudioProcessor& p) { p.apvts.getParameter (pid::bypass)->setValueNotifyingHost (1.0f); });
+        r.play (0.3, sine (997.0, -1.0));
+        check ("U32 bypassed, a peak of -1 dBFS: OVER dark", r.view->overLamp.getTarget(), 0.0f, 0.0f, 0);
+        r.play (0.3, sine (997.0, 3.0));
+        check ("U32 bypassed, the output over 0 dBFS: OVER lit", r.view->overLamp.getTarget(), 1.0f, 0.0f, 0);
+        theme.setView (ViewId::Simple);
+        r.play (0.1, sine (997.0, 3.0));
+        checkText ("U32 ... and Simple says so under the lamp", r.view->words[kOverWords]->getText(), ko (u8"0 dBFS에 닿음"));
+        theme.setView (ViewId::Full);
+    }
+
+    // ================================================================ U33 whatever is engraved has a hint
+    say ("the hints:");
+    for (auto id : { ViewId::Full, ViewId::Simple })
+    {
+        theme.setView (id);
+        Rig r;
+        auto& v = *r.view;
+        const String where = String ("U33 ") + viewName (id) + ": ";
+        StringArray none;
+        int visible = 0;
+        for (auto* c : v.getChildren())
+        {
+            if (! c->isVisible() || c == &v.hintLabel || c == &v.versionLabel)
+                continue;
+            ++visible;
+            if (v.hintFor (c) == v.defaultHint())
+                none.add (c->getName().isNotEmpty() ? c->getName() : String (typeid (*c).name()));
+        }
+        check1 (where + "each of the " + String (visible) + " parts one can point at has a hint" + (none.isEmpty() ? String() : ", but not " + none.joinIntoString (", ")), none.isEmpty() && visible > 20);
+
+        Image img (Image::RGB, geo::kWidth, geo::kHeight, true);
+        {
+            Graphics g (img);
+            drawFaceplate (g, pal(), id);
+        }
+        int texts = 0;
+        StringArray wrong;
+        for (const auto& rec : engraveLog())
+        {
+            if (rec.group == "title")
+                continue;
+            ++texts;
+            const auto at = rec.ink.getCentre();
+            const auto hint = v.hintAt (at);
+            const bool named = rec.group == "caption" || rec.group == "lamp" || rec.group == "section" || rec.group == "master" || rec.group == "switch";
+            bool ok = hint != v.defaultHint();
+            if (named && rec.text != "FAST" && rec.text != "SLOW")
+                ok = ok && (hint.startsWith (rec.text) || (rec.text == "RECOVERY" && hint.startsWith ("A1")) || (rec.text == "IN" && hint.upToFirstOccurrenceOf (ko (u8" —"), false, false).endsWith ("IN")));
+            if (rec.group == "grFace")
+                ok = hint.startsWith ("GR ");
+            if (rec.group == "outFace")
+                ok = hint.startsWith ("OUT ");
+            if (! ok)
+                wrong.add (rec.text + " (" + rec.group + ")");
+        }
+        check1 (where + "the mouse over each of the " + String (texts) + " engraved words and numbers: the hint of its control"
+                    + (wrong.isEmpty() ? String() : "; " + String (wrong.size()) + " without: " + wrong.joinIntoString (", ").substring (0, 200)), wrong.isEmpty() && texts > 40);
+        // the same through the mouse itself
+        const auto name = placeStepped (kThreshKnob, id).isIdentity() ? Point<float> (geo::kThreshX, geo::kKnobY + geo::kNameDy)
+                                                                     : Point<float> (geo::kThreshX, geo::kKnobY + geo::kNameDy).transformedBy (placeStepped (kThreshKnob, id));
+        r.mouse (v, name, 0);
+        v.tick (r.nowMs += 16.7);
+        check1 (where + "the mouse on the name THRESHOLD: '" + v.hintLabel.getText().substring (0, 24) + "'", v.hintLabel.getText().startsWith ("THRESHOLD "));
+        r.mouse (v, { 600.0f, 3.0f }, 0);
+        v.tick (r.nowMs += 16.7);
+        checkText (where + "... on the empty panel: what the bar says by itself", v.hintLabel.getText(), v.defaultHint());
+    }
+    // ... and it fits, also in a font 12 % wider (another system's)
+    for (float stretch : { 1.0f, 1.12f })
+    {
+        setFontStretchForTesting (stretch);
+        StringArray hints;
+        for (auto id : { ViewId::Full, ViewId::Simple })
+        {
+            theme.setView (id);
+            for (bool on : { true, false })
+            {
+                Rig r (512, [on] (KohakuAudioProcessor& p)
+                {
+                    for (const auto& s : { pid::compIn, pid::sat, pid::link })
+                        p.apvts.getParameter (s)->setValueNotifyingHost (on ? 1.0f : 0.0f);
+                    p.apvts.getParameter (pid::limIn)->setValueNotifyingHost (on ? 1.0f : 0.0f);
+                    for (const auto& s : { pid::compRecovery, pid::limRecovery, pid::compAttack, pid::limAttack, pid::limLevel })
+                        p.apvts.getParameter (s)->setValueNotifyingHost (on ? 0.0f : 1.0f);
+                });
+                r.view->tick (r.nowMs += 16.7);
+                hints.add (r.view->defaultHint());
+                for (auto* c : r.view->getChildren())
+                    hints.addIfNotAlreadyThere (r.view->hintFor (c));
+                r.click (r.view->bButton, centreOf (r.view->bButton));
+                hints.addIfNotAlreadyThere (r.view->hintFor (&r.view->copyButton));
+            }
+        }
+        Rig r;
+        StringArray cut;
+        float widest = 0.0f;
+        for (const auto& h : hints)
+            for (bool mac : { false, true })
+            {
+                const auto t = keyNames (h, mac);
+                r.view->showHint (t);
+                const float w = textWidth (r.view->hintLabel.getFont(), t);
+                widest = jmax (widest, w);
+                if (w > (float) r.view->hintLabel.getWidth())
+                    cut.add (t);
+            }
+        check1 ("U34 letters " + String (roundToInt (100.0f * stretch)) + " % wide: " + String (hints.size()) + " hints, the widest " + String (widest, 0) + " px: all of them whole in the bar"
+                    + (cut.isEmpty() ? String() : ", but not: " + cut.joinIntoString (" | ")), cut.isEmpty() && hints.size() > 40);
+    }
+    setFontStretchForTesting (1.0f);
+    {
+        theme.setView (ViewId::Full);
+        Rig r;
+        checkText ("U34 Copy to B", r.view->hintFor (&r.view->copyButton), ko (u8"Copy to B — 지금 설정을 B에 그대로 복사합니다 (Undo로 되돌릴 수 있습니다)"));
+        r.click (r.view->bButton, centreOf (r.view->bButton));
+        checkText ("U34 Copy to A", r.view->hintFor (&r.view->copyButton), ko (u8"Copy to A — 지금 설정을 A에 그대로 복사합니다 (Undo로 되돌릴 수 있습니다)"));
+    }
+
+    // ================================================================ U35 never larger than the screen
+    say ("the screen:");
+    {
+        Rectangle<int> mouseScreen (0, 0, 2560, 1400), windowScreen = mouseScreen;
+        KohakuAudioProcessorEditor::setScreenForTesting ([&] (bool shown) { return shown ? windowScreen : mouseScreen; });
+        auto sizeOf = [] (Rig& r) { return String (r.editor->getWidth()) + " x " + String (r.editor->getHeight()); };
+        struct Case { const char* name; int w, h; float chosen; const char* want; };
+        for (const auto& c : { Case { "2560 x 1400, 200 %", 2560, 1400, 2.0f, "2400 x 1200" }, Case { "1920 x 1040, 200 %", 1920, 1040, 2.0f, "1920 x 960" },
+                               Case { "1920 x 1040, 150 %", 1920, 1040, 1.5f, "1800 x 900" }, Case { "1366 x 728, 125 %", 1366, 728, 1.25f, "1296 x 648" },
+                               Case { "1366 x 728, 100 %", 1366, 728, 1.0f, "1200 x 600" }, Case { "1280 x 680, 100 %", 1280, 680, 1.0f, "1200 x 600" },
+                               Case { "1024 x 728, 100 %", 1024, 728, 1.0f, "1024 x 512" }, Case { "no screen known, 200 %", 0, 0, 2.0f, "2400 x 1200" } })
+        {
+            mouseScreen = windowScreen = { 0, 0, c.w, c.h };
+            theme.setScale (c.chosen);
+            Rig r;
+            checkText (String ("U35 room for ") + c.name + ": the window opens at", sizeOf (r), c.want);
+            check ("U35 ... the choice stays", theme.getScale(), c.chosen, 0.0f, 2);
+        }
+        // the switch from one screen to another; the menu and the gear's hint say what is going on
+        mouseScreen = windowScreen = { 0, 0, 1920, 1040 };
+        theme.setScale (2.0f);
+        {
+            Rig r;
+            String ticked;
+            auto menu = r.view->createSettingsMenu();
+            for (PopupMenu::MenuItemIterator it (menu); it.next();)
+                if (it.getItem().isTicked && it.getItem().text.contains ("%"))
+                    ticked = it.getItem().text;
+            checkText ("U35 the menu: 200 % stays ticked and says what fits", ticked, ko (u8"200 % (화면에 맞춰 160 %)"));
+            checkText ("U35 the gear's hint", r.view->hintFor (&r.view->gearButton), ko (u8"설정(톱니) — 테마, 화면 배율. 고른 200 %는 이 화면보다 커서 160 %로 보입니다"));
+            theme.setScale (1.0f);
+            checkText ("U35 100 % picked: that size", sizeOf (r), "1200 x 600");
+            check1 ("U35 ... the gear's hint is the usual one", r.view->hintFor (&r.view->gearButton).startsWith (ko (u8"설정(톱니) — 테마 Sakura / Dark, 화면 배율 75 ~ 200 %")));
+            theme.setScale (2.0f);
+            checkText ("U35 200 % picked in the open window: what fits", sizeOf (r), "1920 x 960");
+        }
+        // the mouse on one screen, the host's window on another: the window's counts as soon as it is there
+        mouseScreen = { 0, 0, 2560, 1400 };
+        windowScreen = { 0, 0, 1366, 728 };
+        {
+            Rig r;
+            checkText ("U35 opened on the smaller of two screens", sizeOf (r), "1296 x 648");
+        }
+        windowScreen = { 0, 0, 2560, 1400 };
+        {
+            Rig r;
+            checkText ("U35 opened on the larger again: the chosen size", sizeOf (r), "2400 x 1200");
+        }
+        KohakuAudioProcessorEditor::setScreenForTesting ([] (bool) { return Rectangle<int>(); });
+        theme.setScale (1.0f);
+    }
+
+    // ================================================================ U36 a settings file with nonsense in it
+    {
+        const auto file = ThemeManager::getSettingsFile();
+        const auto good = file.loadFileAsString();
+        int wrong = 0;
+        for (const char* s : { "nan", "inf", "-inf", "1e30", "-1", "0", "", "abc", "1.6", "100" })
+        {
+            file.replaceWithText (String ("<?xml version=\"1.0\"?><PROPERTIES><VALUE name=\"theme\" val=\"Dark\"/><VALUE name=\"scale\" val=\"") + s + "\"/></PROPERTIES>");
+            if (ThemeManager::loadSavedScale() != 1.0f || ThemeManager::loadSaved() != ThemeId::Dark)
+                ++wrong;
+        }
+        check1 ("U36 a saved scale of nan, inf, 1e30, -1, 0, nothing, abc, 1.6, 100: 100 %, the rest of the file counts", wrong == 0);
+        file.replaceWithText (good);
+        theme.syncWithFile();
+        theme.setScale (1.0f);
+        theme.setView (ViewId::Simple);
     }
     return fails;
 }

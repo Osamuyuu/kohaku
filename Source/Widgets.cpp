@@ -1,5 +1,7 @@
 #include "Widgets.h"
 
+#include <utility>
+
 namespace kohaku
 {
 
@@ -35,6 +37,13 @@ namespace
     {
         return index == 1 ? p.lampHeatOn : index == 2 ? p.lampRedOn : p.lampOn;
     }
+
+    /** The up and down of a wheel message (a Mac turns it sideways while Shift is down). */
+    float verticalWheel (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+    {
+        const float d = w.deltaY == 0.0f && e.mods.isShiftDown() ? w.deltaX : w.deltaY;
+        return w.isReversed ? -d : d;
+    }
 }
 
 void redraw (juce::Component& c)
@@ -44,6 +53,8 @@ void redraw (juce::Component& c)
 }
 
 int getRedrawCount() noexcept { return redraws; }
+
+bool isFine (const juce::ModifierKeys& m) noexcept { return m.isCtrlDown() || m.isCommandDown() || m.isShiftDown(); }
 
 //==============================================================================
 SteppedKnob::SteppedKnob (juce::AudioProcessorValueTreeState& state, int k)
@@ -178,23 +189,32 @@ void SteppedKnob::paint (juce::Graphics& g)
 }
 
 // (the value changes on mouse-up or while dragging, not on mouse-down)
-void SteppedKnob::mouseDown (const juce::MouseEvent&)
+void SteppedKnob::mouseDown (const juce::MouseEvent& e)
 {
+    if (! e.mods.isLeftButtonDown())
+        return;
     downIndex = index;
     held = true;
     moved = false;
+    lastPos = e.position;
+    travel = 0.0f;
     wheelSum = 0.0f;
     wheelUnits = 0;
 }
 
 void SteppedKnob::mouseDrag (const juce::MouseEvent& e)
 {
-    const auto d = e.position - e.mouseDownPosition;
-    if (d.getDistanceFromOrigin() >= 4.0f)
+    if (! held)
+        return;
+    if (e.position.getDistanceFrom (e.mouseDownPosition) >= 4.0f)
         moved = true;
-    const float travel = -d.y + d.x;       // up and right = more
-    const int steps = (int) (travel / pixelsPerStep (n));     // towards zero
-    const int wanted = juce::jlimit (0, n - 1, downIndex + steps);
+    const float px = pixelsPerStep (n);
+    const auto d = e.position - lastPos;
+    lastPos = e.position;
+    if (isFine (e.mods))       // (what went past an end stop would take three times as long to come back)
+        travel = juce::jlimit (-px * (float) downIndex, px * (float) (n - 1 - downIndex), travel);
+    travel += (d.x - d.y) * (isFine (e.mods) ? kFineDrag : 1.0f);       // up and right = more
+    const int wanted = juce::jlimit (0, n - 1, downIndex + (int) (travel / px));      // (towards zero)
     if (wanted != index)
     {
         if (! gestureOpen)
@@ -208,6 +228,8 @@ void SteppedKnob::mouseDrag (const juce::MouseEvent& e)
 
 void SteppedKnob::mouseUp (const juce::MouseEvent& e)
 {
+    if (! held)
+        return;
     held = false;
     if (gestureOpen)
     {
@@ -238,7 +260,7 @@ void SteppedKnob::mouseUp (const juce::MouseEvent& e)
 void SteppedKnob::mouseDoubleClick (const juce::MouseEvent& e)
 {
     int which = 0;
-    if (hitAt (e.position, which) != Hit::cap)
+    if (! e.mods.isLeftButtonDown() || hitAt (e.position, which) != Hit::cap)
         return;      // a number or a dot double-clicked is still that number
     setIndexAsCompleteGesture (steppedSpec (knob).defaultIndex);
     if (onEdited) onEdited();
@@ -246,9 +268,16 @@ void SteppedKnob::mouseDoubleClick (const juce::MouseEvent& e)
 
 void SteppedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    if (w.deltaY == 0.0f)
+    const float delta = verticalWheel (e, w);
+    if (delta == 0.0f || e.mods.isAnyMouseButtonDown())
         return;
-    const float delta = w.isReversed ? -w.deltaY : w.deltaY;
+    const auto now = e.eventTime.toMilliseconds();
+    if (now - lastWheelMs > 1000)       // a new scroll
+    {
+        wheelSum = 0.0f;
+        wheelUnits = 0;
+    }
+    lastWheelMs = now;
     int direction = 0;
     if (! w.isSmooth)
     {
@@ -256,7 +285,6 @@ void SteppedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
         // JUCE hands on every wheel message as 0.5 * its WHEEL_DELTA units / 256. A notch is one message of 120 (or
         // more) and moves one position; a precision touchpad or a fine wheel sends many small ones, which add up
         const int units = juce::roundToInt (delta * 512.0f);
-        const auto now = e.eventTime.toMilliseconds();
         if (std::abs (units) >= 120)
         {
             direction = units > 0 ? 1 : -1;
@@ -264,8 +292,8 @@ void SteppedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
         }
         else
         {
-            if ((wheelUnits != 0 && (wheelUnits > 0) != (units > 0)) || now - lastWheelMs > 1000)
-                wheelUnits = 0;                 // turned back, or a new scroll
+            if (wheelUnits != 0 && (wheelUnits > 0) != (units > 0))
+                wheelUnits = 0;                 // turned back
             wheelUnits += units;
             if (std::abs (wheelUnits) >= 120)
             {
@@ -273,9 +301,7 @@ void SteppedKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWh
                 wheelUnits -= direction * 120;
             }
         }
-        lastWheelMs = now;
        #else
-        juce::ignoreUnused (e);
         direction = delta > 0.0f ? 1 : -1;      // a wheel: every notch is a position
        #endif
     }
@@ -333,6 +359,8 @@ juce::Rectangle<int> ContinuousKnob::boundsFor (int knob)
 
 void ContinuousKnob::mouseDown (const juce::MouseEvent& e)
 {
+    if (! e.mods.isLeftButtonDown())
+        return;
     held = true;
     downPos = lastPos = fedPos = e.position;
     downProportion = valueToProportionOfLength (getValue());
@@ -340,23 +368,27 @@ void ContinuousKnob::mouseDown (const juce::MouseEvent& e)
 }
 
 // juce::Slider works the value out from the distance to where the mouse went down. It is handed a position that
-// follows the mouse, by a tenth of each movement while Ctrl (Cmd on a Mac) is down: pressing the key or letting it go
+// follows the mouse, by a tenth of each movement while Ctrl, Cmd or Shift is down: pressing the key or letting it go
 // in the middle of a drag changes the speed from there on, and the knob never jumps. What a drag went past the end stop
 // is dropped before a fine movement: at a tenth of the speed the way back over it would be ten times as long.
 void ContinuousKnob::mouseDrag (const juce::MouseEvent& e)
 {
-    if (e.mods.isCommandDown())
+    if (! held)
+        return;
+    if (isFine (e.mods))
     {
         const double range = getMouseDragSensitivity(), moved = (fedPos.x - downPos.x) + (downPos.y - fedPos.y);
         fedPos.y += (float) (moved - juce::jlimit (-downProportion * range, (1.0 - downProportion) * range, moved));
     }
-    fedPos += (e.position - lastPos) * (e.mods.isCommandDown() ? kFineDrag : 1.0f);
+    fedPos += (e.position - lastPos) * (isFine (e.mods) ? kFineDrag : 1.0f);
     lastPos = e.position;
     juce::Slider::mouseDrag (e.withNewPosition (fedPos));
 }
 
 void ContinuousKnob::mouseUp (const juce::MouseEvent& e)
 {
+    if (! held)
+        return;
     held = false;
     juce::Slider::mouseUp (e);
     if (onEdited) onEdited();
@@ -364,14 +396,36 @@ void ContinuousKnob::mouseUp (const juce::MouseEvent& e)
 
 void ContinuousKnob::mouseDoubleClick (const juce::MouseEvent& e)
 {
+    if (! e.mods.isLeftButtonDown())
+        return;
     juce::Slider::mouseDoubleClick (e);
     if (onEdited) onEdited();
 }
 
+// The knob goes where the sum of the wheel's messages is. (juce::Slider moves a whole step for each of them at least,
+// so that a touchpad or a fine wheel, up to 120 messages to a notch, ran away with it, and drops those that come in
+// the same millisecond.) A notch in one message is what it is in juce::Slider.
 void ContinuousKnob::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    juce::Slider::mouseWheelMove (e, w);
-    if (onEdited) onEdited();
+    const float sideways = std::abs (w.deltaX) > std::abs (w.deltaY) && ! e.mods.isShiftDown() ? (w.isReversed ? w.deltaX : -w.deltaX) : 0.0f;
+    const float delta = sideways != 0.0f ? sideways : verticalWheel (e, w);
+    if (delta == 0.0f || e.mods.isAnyMouseButtonDown())
+        return;
+    const auto now = e.eventTime.toMilliseconds();
+    if (now - lastWheelMs > 1000 || getValue() != wheelLeft)        // a new scroll, or something else has moved the knob
+        wheelAt = valueToProportionOfLength (getValue());
+    lastWheelMs = now;
+    wheelAt = juce::jlimit (0.0, 1.0, wheelAt + kWheelTravel * delta * (isFine (e.mods) ? kFineDrag : 1.0f));
+    const double wanted = getNormalisableRange().snapToLegalValue (proportionOfLengthToValue (wheelAt));
+    if (wanted != getValue())
+    {
+        {
+            const ScopedDragNotification gesture (*this);
+            setValue (wanted, juce::sendNotificationSync);
+        }
+        if (onEdited) onEdited();
+    }
+    wheelLeft = getValue();
 }
 
 float ContinuousKnob::getPointerAngle()
@@ -430,6 +484,12 @@ void ValueWell::applyThemeColours()
     setColour (juce::Label::textColourId, p.wellText);
     setColour (juce::TextEditor::outlineColourId, p.wellLine);
     repaint();
+}
+
+void ValueWell::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (e.mods.isLeftButtonDown())
+        juce::Label::mouseDoubleClick (e);
 }
 
 void ValueWell::paint (juce::Graphics& g)
@@ -501,9 +561,11 @@ void Lever::setInactive (bool b)
     redraw (*this);
 }
 
+void Lever::mouseDown (const juce::MouseEvent& e) { pressed = e.mods.isLeftButtonDown(); }
+
 void Lever::mouseUp (const juce::MouseEvent& e)
 {
-    if (! getLocalBounds().toFloat().contains (e.position))
+    if (! std::exchange (pressed, false) || ! getLocalBounds().toFloat().contains (e.position))
         return;
     const auto& s = leverSpec (lever);
     bool wantUp = ! up;
@@ -715,6 +777,26 @@ void Words::setText (const juce::String& t, bool warn)
     text = t;
     warning = warn;
     redraw (*this);
+}
+
+//==============================================================================
+void PanelButton::mouseDown (const juce::MouseEvent& e)
+{
+    pressed = e.mods.isLeftButtonDown();
+    if (pressed)
+        juce::TextButton::mouseDown (e);
+}
+
+void PanelButton::mouseDrag (const juce::MouseEvent& e)
+{
+    if (pressed)
+        juce::TextButton::mouseDrag (e);
+}
+
+void PanelButton::mouseUp (const juce::MouseEvent& e)
+{
+    if (std::exchange (pressed, false))
+        juce::TextButton::mouseUp (e);
 }
 
 //==============================================================================
