@@ -29,7 +29,8 @@
 LIMIT, LINK, SAT, A / B 비교)까지 전부 나옵니다. 화면만 바뀌고 소리와 설정은 그대로이며, 고른 화면은 컴퓨터마다 기억합니다.
 Full에서 바꾼 설정이 지금 소리에 영향을 주고 있으면 `Full (3)`처럼 개수가 붙고, 마우스를 올리면 무엇인지 아래 줄에 나옵니다.
 
-톱니에서 Dark 테마와 화면 배율(75~200 %)을 고를 수 있습니다.
+톱니에서 Dark 테마와 화면 배율(75~200 %)을 고를 수 있습니다. 모니터에 다 들어가지 않는 배율이면 들어가는 크기로 줄여서 열리고,
+고른 배율은 그대로 남아 큰 모니터에서 다시 쓰입니다.
 
 ![Kohaku, Simple, Dark theme](docs/screenshot_simple_dark.png)
 
@@ -93,16 +94,19 @@ vintage console compressors of this kind; Kohaku is not a copy of any of them.
 | MIX | compressed / uncompressed 0–100 % (100 %), parallel compression |
 | OUTPUT | −12 … +12 dB (0 dB) |
 | IN | lever down = bypass (the host's bypass), latency-compensated. The processing goes on underneath, so that switching back is seamless: to free the CPU, switch the insert off in the DAW |
-| Meters, lamps | gain reduction (one needle, or one per channel with LINK off) and output VU (0 VU = −18 dBFS); COMPRESS, LIMIT, HEAT (the added harmonics) and OVER (the output reached 0 dBFS) lamps |
+| Meters, lamps | gain reduction (one needle, or one per channel with LINK off) and output VU (0 VU = −18 dBFS); COMPRESS, LIMIT, HEAT (the added harmonics) and OVER (the output reached 0 dBFS, bypassed or not) lamps |
 | A / B | two sets of settings, *Copy to B / A*; both saved with the project |
-| Undo / Redo | one step (up to 100) per knob move, click, typed value, lever and A / B switch, undoable the moment it ends; moves of one control less than 0.4 s apart are one step, unless an Undo, Redo or A / B switch comes between them. Bypass and automation played by the host are not recorded, and Undo / Redo leave alone what the host has moved (an A / B switch sets every control) |
-| Hint bar | a line of help (Korean) for whatever the mouse is over; over a meter, its reading |
-| Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer |
+| Undo / Redo | one step (up to 100) per knob move, click, typed value, lever, A / B switch and Copy, undoable the moment it ends (undoing a Copy brings back what the overwritten slot held); moves of one control less than 0.4 s apart are one step, unless an Undo, Redo, A / B switch or Copy comes between them. Bypass and automation played by the host are not recorded, and Undo / Redo leave alone what the host has moved (an A / B switch sets every control) |
+| Hint bar | a line of help (Korean) for whatever the mouse is over, names and scales on the panel included; over a meter, what its needle reads, also past the end of the scale |
+| Themes, size | Sakura (the default) or Dark, UI scale 75 / 100 / 125 / 150 / 200 %, from the gear button; remembered per computer. Where the chosen scale does not fit the screen the window is as large as fits, and the choice stays |
 
-Stepped knobs: click a number or a dot, drag up or to the right, mouse wheel (one position per notch; a
-touchpad's or a fine wheel's smaller movements add up to one), double-click the cap = default. DRIVE, MIX, OUTPUT: drag, wheel, double-click = default, Ctrl-drag (Cmd on a Mac) = fine (a tenth). The
-value under a knob: double-click to type (Enter = apply, Esc = cancel; text without a value changes nothing;
-THRESHOLD and LEVEL take 24 as −24; RECOVERY also takes `a1`, `auto 2`, `1.5 s` and the like). No presets.
+Stepped knobs: click a number or a dot, drag up or to the right, mouse wheel (one position per notch), double-click the
+cap = default. DRIVE, MIX, OUTPUT: drag, wheel, double-click = default. The small movements of a touchpad or a fine wheel
+add up to a notch. With Ctrl, Cmd or Shift down everything goes slower: DRIVE, MIX and OUTPUT at a tenth, the stepped knobs
+at a third of the drag. Only the left mouse button moves anything, and the wheel does nothing during a drag. The
+value under a knob: double-click to type (Enter = apply, Esc = cancel; text without a number changes nothing; a comma is a
+decimal comma, in RECOVERY a thousands separator when three digits follow; only the first number counts; THRESHOLD and
+LEVEL take 24 as −24; RECOVERY also takes `a1`, `auto 2`, `1.5 s`, `1,500` and the like). No presets.
 
 ## How it works
 
@@ -176,8 +180,8 @@ the editor, speed. `tools/KohakuDspCheck` checks the signal processing on its ow
 bisection, the bridge's harmonics against the formula, the transformer's integration, the class A curve).
 `tools/KohakuUiShot` opens the real editor without a window and checks both views: sizes, lettering (nothing squeezed,
 overlapping or cut off, also with a 12 % wider font), the size of every text and its contrast against what is behind it,
-the knobs, levers, lamps, meters, hints, the view switch, themes and scales, Undo / Redo, A / B and the host's
-reset(). CI runs all of it on macOS (VST3 and AU, plus `auval`) and Windows (VST3), and the name check
+the knobs, levers, lamps, meters, hints, every mouse button, the wheel, small screens, the view switch, themes and scales,
+Undo / Redo, A / B and the host's reset(). CI runs all of it on macOS (VST3 and AU, plus `auval`) and Windows (VST3), and the name check
 (`tests/name_check.sh`) on every file and commit message. Through the Audio Unit the 64-bit renders run in 32-bit
 (JUCE 9.0.6's Audio Unit hosting, which `KohakuHost` uses, has no 64-bit processing: read in its sources).
 
@@ -188,19 +192,41 @@ one click on Full brings back the panel as it was, and that choice stays.
 
 Easier to read, in both views and both themes, at 100 % UI scale (sizes as a text program names them):
 
-- Names 14 px and values 15 px in Full, 18 px in Simple; the numbers on the scales 13 and 15 px, the hint bar 15 px. In
-  1.0.2 all of it was 11.3 to 12.8 px.
+- Names 14 px and values 15 px in Full, 18 and 20 px in Simple; the numbers on the scales 13 and 15 px, the hint bar 15 px.
+  In 1.0.2 all of it was 11.3 to 12.8 px.
 - Contrast of every text against what is really behind it, measured in the window: at least 4.8:1 (3.8:1 before),
   switched-off buttons and values at least 3.5:1 (2.4:1 before).
 - The meters' names stand on a dark band under the face: the needle used to pass over them. The needles are thicker, the
   red of the scale is deeper.
 - The position a stepped knob stands at has a larger dot with a ring, the chosen side of ATTACK is underlined, a chosen
   button has an outline.
+- The hint bar also explains whatever name, number or scale on the panel the mouse is over.
+- A window whose UI scale is larger than the screen opens as large as fits. The chosen scale is kept.
 
 Fixed:
 
+- *Copy to B / A* was no Undo step: Undo took back the move before it, and the overwritten settings were lost. It is one now.
+- A right or middle click turned knobs, flipped levers and pressed buttons like a left one. It does nothing now.
+- The wheel turned while a stepped knob was being dragged moved it as well, and the host was told of an edit within an edit.
+- A touchpad or a fine wheel sent DRIVE, MIX and OUTPUT many times too far (up to 12 dB of DRIVE for one notch). Its small
+  messages now add up to what the notch is.
+- The hint bar's numbers for the meters were single readings that did not match the needles (OUT by 5 dB on average on a
+  voice-like signal, measured), and OUT stopped at +3.3 VU however loud it was. They are what the needles read now, past the
+  end of the scale too.
+- With audio arriving in blocks more than a quarter of a second apart the needles fell to rest between them.
+- OVER stayed dark in bypass when the output was over 0 dBFS.
+- Typed values: `1,500` for RECOVERY was read as 100 ms, `4;1` for RATIO as 6:1, `1/3` for MIX as 13 %. A1 / A2 typed with the
+  Korean keyboard on and full-width digits are understood too.
+- Text without a number in a host's own value field set the parameter to its default. It changes nothing now.
 - A settings file that was damaged, or being written, at the moment an open window looked at it threw that window back to
   Sakura at 100 %. The window now stays as it is and reads the file again later.
+- `설치.bat` / `제거.bat`: an apostrophe in the folder's path no longer ends in "permission was not granted" without a prompt.
+  From folders in which Windows cannot start a batch file as administrator (`&` or `^` in the path, `( , ; =` in a path
+  without a blank, `@` in one with a blank) the scripts say so before the prompt, and what to do, instead of "in use". A path
+  that is too long to copy from is refused before the installed version is touched.
+
+Changed: Shift works like Ctrl (Cmd on a Mac) for fine movement, the keys also slow the wheel on DRIVE, MIX and OUTPUT and the
+drag on the stepped knobs.
 
 The sound and the parameters are those of 1.0.2; sessions open as before.
 
