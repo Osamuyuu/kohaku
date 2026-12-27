@@ -667,8 +667,10 @@ float NeedleMeter::getAngleDeg (int k) const noexcept
 
 void NeedleMeter::setTargets (float u0, float u1, bool two)
 {
-    u[0] = u0;
-    u[1] = u1;
+    // (a sample can be a number and no sound any more, 1e38 say: with that the needle's own sums would run over and never end)
+    auto sane = [] (float p) { return p > 0.0f ? juce::jmin (kFarPast, p) : 0.0f; };
+    u[0] = sane (u0);
+    u[1] = sane (u1);
     if (two != twoNeedles)
     {
         twoNeedles = two;

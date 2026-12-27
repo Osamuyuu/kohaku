@@ -212,6 +212,7 @@ public:
 
     /** Targets as proportions of the scale; two = the gain reduction meter with one needle per channel. */
     void setTargets (float u0, float u1, bool two);
+    static constexpr float kFarPast = 1000.0f;       // of the scale: the most a needle is sent to (+63 VU)
     void tick (float dtSeconds);
     void snapForTesting();
 

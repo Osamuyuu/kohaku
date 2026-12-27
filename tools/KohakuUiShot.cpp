@@ -3930,6 +3930,11 @@ static int mouseDisplayAndScreenTests()
         r.play (0.1, sine (997.0, 3.0));
         checkText ("U32 ... and Simple says so under the lamp", r.view->words[kOverWords]->getText(), ko (u8"0 dBFS에 닿음"));
         theme.setView (ViewId::Full);
+        // a sample that is a number but no sound (something broken in front of the plug-in): the needle comes back from it
+        r.play (0.2, [] (int64) { return 1.0e38f; });
+        r.play (4.0, sine (997.0, -18.0));
+        check ("U32 ... samples of 1e38 for 0.2 s, then -18 dBFS: '" + r.view->hintFor (&r.view->vuMeter) + "'", reading (r.view->hintFor (&r.view->vuMeter)), 0.0f, 0.15f, 1);
+        check ("U32 ... and its needle at 0 VU", r.view->vuMeter.getAngleDeg (0), needleDeg (vuProportion (0.0f)), 0.5f, 1);
     }
 
     // ================================================================ U33 whatever is engraved has a hint
